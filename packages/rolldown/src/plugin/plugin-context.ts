@@ -58,6 +58,18 @@ export interface EmittedAsset {
   name?: string;
   fileName?: string;
   /**
+   * Whether {@linkcode fileName} contains a content hash, so the file can be cached long-term.
+   *
+   * Pass `true` when the plugin writes a hashed {@linkcode fileName} itself.
+   * Without it, the output asset reports `immutable: false`.
+   *
+   * Only used with {@linkcode fileName}.
+   * For an asset named by `assetFileNames`, the output asset is `true` when the template expands `[hash]`.
+   *
+   * @default false
+   */
+  immutable?: boolean;
+  /**
    * An absolute path to the original file if this asset corresponds to a file on disk.
    *
    * This property will be passed on to subsequent plugin hooks that receive a
@@ -112,6 +124,15 @@ export interface EmittedChunk {
 export interface EmittedPrebuiltChunk {
   type: 'prebuilt-chunk';
   fileName: string;
+  /**
+   * Whether {@linkcode fileName} contains a content hash, so the file can be cached long-term.
+   *
+   * Pass `true` when the plugin writes a hashed {@linkcode fileName} itself.
+   * Without it, the output chunk reports `immutable: false`.
+   *
+   * @default false
+   */
+  immutable?: boolean;
   /**
    * A semantic name for the chunk. If not provided, `fileName` will be used.
    */
@@ -319,7 +340,10 @@ export class PluginContextImpl extends MinimalPluginContextImpl {
     private currentLoadingModule?: string,
   ) {
     super(onLog, logLevel, plugin.name!, watchMode);
-    this.getModuleInfo = (id: string) => this.data.getModuleInfo(id, context);
+    this.getModuleInfo = (id: string) =>
+      this.data.getModuleInfo(id, context, (moduleId) =>
+        this.data.warnWriteAfterBuildEnd(moduleId, this.pluginName),
+      );
   }
 
   public async load(
@@ -333,37 +357,39 @@ export class PluginContextImpl extends MinimalPluginContextImpl {
     if (id === this.currentLoadingModule) {
       this.onLog(LOG_LEVEL_WARN, logCycleLoading(this.pluginName, this.currentLoadingModule));
     }
-    // resolveDependencies always true at rolldown
-    const moduleInfo = this.data.getModuleInfo(id, this.context);
-    if (moduleInfo && moduleInfo.code !== null /* module already parsed */) {
+    const resolveDependencies = options.resolveDependencies === true;
+    const moduleInfo = this.data.getModuleInfo(id, this.context, (moduleId) =>
+      this.data.warnWriteAfterBuildEnd(moduleId, this.pluginName),
+    );
+    // The code is set once the module is parsed, which can be before its imports are resolved.
+    if (moduleInfo !== null && moduleInfo.code !== null && !resolveDependencies) {
       return moduleInfo;
     }
-    const rawOptions: ModuleOptions = {
-      meta: options.meta || {},
-      moduleSideEffects: options.moduleSideEffects || null,
-      invalidate: false,
-    };
-    this.data.updateModuleOption(id, rawOptions);
 
-    let loadPromise = this.data.loadModulePromiseMap.get(id);
+    const loadPromiseMap = resolveDependencies
+      ? this.data.loadModuleWithDependenciesPromiseMap
+      : this.data.loadModulePromiseMap;
+    let loadPromise = loadPromiseMap.get(id);
     if (!loadPromise) {
+      // The options apply only when this call creates the module.
+      const moduleOptionsReceipt = this.data.saveResolutionOptions({ meta: options.meta || {} });
       loadPromise = this.context
-        .load(
-          rawId,
-          attributes,
-          options.moduleSideEffects ?? undefined,
-          options.packageJsonPath ?? undefined,
-        )
+        .load(rawId, attributes, options.moduleSideEffects ?? undefined, resolveDependencies, {
+          packageJsonPath: options.packageJsonPath ?? undefined,
+          moduleOptionsReceipt,
+        })
         .catch(() => {
           // avoid reusing the promise if it's an error
           // because the error may happen only in non-supported hooks (e.g. `buildStart` hook)
-          this.data.loadModulePromiseMap.delete(id);
+          loadPromiseMap.delete(id);
         });
-      this.data.loadModulePromiseMap.set(id, loadPromise);
+      loadPromiseMap.set(id, loadPromise);
     }
 
     await loadPromise;
-    return this.data.getModuleInfo(id, this.context)!;
+    return this.data.getModuleInfo(id, this.context, (moduleId) =>
+      this.data.warnWriteAfterBuildEnd(moduleId, this.pluginName),
+    )!;
   }
 
   public async resolve(
@@ -404,17 +430,17 @@ export class PluginContextImpl extends MinimalPluginContextImpl {
     }
 
     if (res == null) return null;
-    const info =
-      this.data.getModuleOption(this.data.toModuleId(res.id, res.attributes)) ||
-      ({} as ModuleOptions);
+    // Only this resolution's own options, as in Rollup. It does not change the module.
+    const { moduleOptionsReceipt, ...resolved } = res;
+    const own = this.data.takeResolutionOptions(moduleOptionsReceipt);
     return {
-      ...res,
+      ...resolved,
       external:
         res.external === 'relative'
           ? unreachable(`The PluginContext resolve result external couldn't be 'relative'`)
           : res.external,
-      ...info,
-      moduleSideEffects: info.moduleSideEffects ?? res.moduleSideEffects ?? null,
+      meta: own?.meta ?? {},
+      moduleSideEffects: res.moduleSideEffects ?? null,
       packageJsonPath: res.packageJsonPath,
     };
   }
@@ -441,6 +467,7 @@ export class PluginContextImpl extends MinimalPluginContextImpl {
       }
       return this.context.emitPrebuiltChunk({
         fileName: file.fileName,
+        immutable: file.immutable,
         name: file.name,
         code: file.code,
         exports: file.exports,

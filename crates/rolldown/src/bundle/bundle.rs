@@ -2,7 +2,7 @@ use crate::bundle::bundle_handle::BundleHandle;
 
 use super::super::{
   SharedOptions, SharedResolver,
-  module_loader::deferred_scan_data::defer_sync_scan_data,
+  module_loader::module_side_effects_overrides::apply_module_side_effects_overrides,
   stages::{
     generate_stage::GenerateStage,
     link_stage::LinkStage,
@@ -13,7 +13,9 @@ use super::super::{
 };
 use anyhow::Context;
 use arcstr::ArcStr;
-use rolldown_common::{GetLocalDbMut, Module, Output, ScanMode, SharedFileEmitter, SymbolRefDb};
+use rolldown_common::{
+  GetLocalDbMut, Module, Output, ResolvedId, ScanMode, SharedFileEmitter, SymbolRefDb,
+};
 use rolldown_devtools::{action, trace_action, trace_action_enabled};
 use rolldown_error::{BatchedBuildDiagnostic, BuildDiagnostic, BuildResult, Severity};
 use rolldown_fs::{FileSystem, OsFileSystem};
@@ -37,6 +39,8 @@ pub struct Bundle<Fs: FileSystem + Clone + 'static = OsFileSystem> {
   pub(crate) warnings: Vec<BuildDiagnostic>,
   pub(crate) cache: ScanStageCache,
   pub(crate) bundle_span: tracing::Span,
+  pub(crate) _activity: crate::utils::build_activity::BuildActivity,
+  pub(crate) close_hooks_completed: bool,
 }
 
 impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
@@ -87,6 +91,25 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     Ok(())
   }
 
+  /// Await the `onLog` callback tasks spawned so far and fold any error they produced into the
+  /// result, so a throwing `onLog` fails the build. The watcher and incremental builds call
+  /// `scan_modules`, `bundle_write` and `bundle_generate` directly, so the drain lives in those
+  /// rather than in `write()` and `generate()`.
+  async fn merge_log_hook_errors<T>(&self, result: BuildResult<T>) -> BuildResult<T> {
+    let errors = self.plugin_driver.await_log_hook_tasks().await;
+    if errors.is_empty() {
+      return result;
+    }
+    let diagnostics = errors.into_iter().map(BuildDiagnostic::from);
+    match result {
+      Ok(_) => Err(BatchedBuildDiagnostic::new(diagnostics.collect())),
+      Err(mut batched) => {
+        batched.extend(diagnostics);
+        Err(batched)
+      }
+    }
+  }
+
   #[tracing::instrument(level = "debug", skip_all, parent = &self.bundle_span)]
   pub async fn scan_modules(
     &mut self,
@@ -108,6 +131,23 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     trace_action!(action::BuildStart { action: "BuildStart" });
     let is_full_scan_mode = scan_mode.is_full();
 
+    // Clear the module options of earlier builds before `buildStart` can set new ones.
+    if is_full_scan_mode {
+      self.plugin_driver.module_side_effects_overrides.clear();
+      if let Some(reset_js_module_options) = &self.options.reset_js_module_options {
+        reset_js_module_options.call(None).await?;
+      }
+    }
+
+    if !is_full_scan_mode {
+      // See `ScanStageCache::pending_build_rescans`.
+      for resolved_id in &self.cache.pending_build_rescans {
+        if self.cache.pending_rescans.iter().all(|queued| queued.id != resolved_id.id) {
+          self.cache.pending_rescans.push(resolved_id.clone());
+        }
+      }
+    }
+
     let scan_stage_output = match ScanStage::new(
       Arc::clone(&self.options),
       Arc::clone(&self.plugin_driver),
@@ -118,33 +158,119 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     .await
     {
       Ok(v) => v,
-      Err(errs) => {
-        debug_assert!(errs.iter().all(|e| e.severity() == Severity::Error));
-        self
-          .plugin_driver
-          .build_end(Some(&HookBuildEndArgs { errors: &errs, cwd: &self.options.cwd }))
-          .await?;
-        self
-          .plugin_driver
-          .close_bundle(Some(&HookCloseBundleArgs { errors: &errs, cwd: &self.options.cwd }))
-          .await?;
-        return Err(errs);
-      }
+      Err(errors) => return Err(self.handle_build_error(errors).await),
+    };
+    self.cache.pending_build_rescans.clear();
+
+    // The files this scan fetched; `repair_cache_after_failed_build` queues them again if the
+    // build fails.
+    let fetched_resolved_ids = if is_full_scan_mode {
+      vec![]
+    } else {
+      scan_stage_output
+        .module_table
+        .iter()
+        .filter_map(Module::as_normal)
+        .map(|module| module.originative_resolved_id.clone())
+        .collect()
     };
 
-    let scan_stage_output = self
+    let mut scan_stage_output = match self
       .normalize_scan_stage_output_and_update_cache(scan_stage_output, is_full_scan_mode)
-      .await?;
+      .await
+    {
+      Ok(output) => output,
+      Err(errors) => {
+        self.repair_cache_after_failed_build(is_full_scan_mode, fetched_resolved_ids, None);
+        return Err(errors);
+      }
+    };
 
     // Make sure the cache is reset if incremental build is not enabled.
     if !self.options.experimental.is_incremental_build_enabled() {
       std::mem::take(&mut self.cache);
     }
 
-    Self::trace_action_module_graph_ready(&scan_stage_output);
-    self.plugin_driver.build_end(None).await?;
-    trace_action!(action::BuildEnd { action: "BuildEnd" });
+    if let Err(errors) = self.end_build_phase(&mut scan_stage_output).await {
+      self.repair_cache_after_failed_build(
+        is_full_scan_mode,
+        fetched_resolved_ids,
+        Some(scan_stage_output.symbol_ref_db),
+      );
+      return Err(errors);
+    }
     Ok(scan_stage_output)
+  }
+
+  async fn end_build_phase(
+    &mut self,
+    scan_stage_output: &mut NormalizedScanStageOutput,
+  ) -> BuildResult<()> {
+    Self::trace_action_module_graph_ready(scan_stage_output);
+    // Drain before `buildEnd` so the hook receives an error thrown by `onLog` during the scan.
+    if let Err(errors) = self.merge_log_hook_errors(Ok(())).await {
+      return Err(self.handle_build_error(errors).await);
+    }
+
+    self.plugin_driver.build_end(None).await?;
+    self.plugin_driver.module_side_effects_overrides.mark_build_end_done();
+    trace_action!(action::BuildEnd { action: "BuildEnd" });
+
+    // `getModuleInfo(id).moduleSideEffects` writes in `buildEnd` reach tree shaking, and the
+    // snapshot that the next partial scan starts from.
+    let overrides = &self.plugin_driver.module_side_effects_overrides;
+    apply_module_side_effects_overrides(&self.options, overrides, scan_stage_output).await?;
+    self.cache.apply_module_side_effects_overrides(&self.options, overrides).await?;
+    Ok(())
+  }
+
+  async fn handle_build_error(
+    &mut self,
+    mut errors: BatchedBuildDiagnostic,
+  ) -> BatchedBuildDiagnostic {
+    debug_assert!(errors.iter().all(|e| e.severity() == Severity::Error));
+    if let Err(error) = self
+      .plugin_driver
+      .build_end(Some(&HookBuildEndArgs { errors: &errors, cwd: &self.options.cwd }))
+      .await
+    {
+      errors.extend(BatchedBuildDiagnostic::from(error).into_vec());
+      return errors;
+    }
+    match self
+      .plugin_driver
+      .close_bundle(Some(&HookCloseBundleArgs { errors: &errors, cwd: &self.options.cwd }))
+      .await
+      .inspect(|()| self.close_hooks_completed = true)
+    {
+      Ok(()) => errors,
+      Err(error) => error.into(),
+    }
+  }
+
+  /// Leaves the cache whole after a build failed between updating it and `bundle_up`, and queues
+  /// this build's files in [`ScanStageCache::pending_build_rescans`].
+  /// See internal-docs/bundler-data-lifecycle/implementation.md ("Cache integrity on a failed build").
+  ///
+  /// `symbol_ref_db` is the symbol table of the scan output, if
+  /// `normalize_scan_stage_output_and_update_cache` returned one.
+  fn repair_cache_after_failed_build(
+    &mut self,
+    is_full_scan_mode: bool,
+    fetched_resolved_ids: Vec<ResolvedId>,
+    symbol_ref_db: Option<SymbolRefDb>,
+  ) {
+    if is_full_scan_mode {
+      // No graph to build on: empty the cache, so the next build is a full one.
+      std::mem::take(&mut self.cache);
+      return;
+    }
+    if let Some(symbol_ref_db) = symbol_ref_db {
+      // `create_output` moved the table, scoping included, out of the cache.
+      self.cache.get_snapshot_mut().symbol_ref_db = symbol_ref_db;
+    }
+    self.cache.pending_build_rescans =
+      self.cache.still_needed(&self.cache.importers, fetched_resolved_ids);
   }
 
   #[inline]
@@ -170,6 +296,7 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     scan_stage_output: NormalizedScanStageOutput,
   ) -> BuildResult<BundleOutput> {
     let result = self.bundle_write_impl(scan_stage_output).await;
+    let result = self.merge_log_hook_errors(result).await;
     self.invalidate_js_side_cache(result).await
   }
 
@@ -247,6 +374,7 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     scan_stage_output: NormalizedScanStageOutput,
   ) -> BuildResult<BundleOutput> {
     let result = self.bundle_up(scan_stage_output, false).await;
+    let result = self.merge_log_hook_errors(result).await;
     self.invalidate_js_side_cache(result).await
   }
 
@@ -278,22 +406,29 @@ impl<Fs: FileSystem + Clone + 'static> Bundle<Fs> {
     if is_full_scan_mode {
       let mut output: NormalizedScanStageOutput =
         output.try_into().expect("Should be able to convert to NormalizedScanStageOutput");
-      // The scan produced a complete `output`; `defer_sync_scan_data` only
-      // mutates per-module `side_effects` best-effort, so its error doesn't
-      // invalidate `output`. Commit it rather than fall back to the stale prior
-      // snapshot.
+      // A full scan started from an empty cache, and the build fails on this error, so commit
+      // nothing: the next build is a full one, as after a failed full scan.
       // See internal-docs/bundler-data-lifecycle/implementation.md ("Cache integrity on a failed build").
-      let result =
-        defer_sync_scan_data(&self.options, &self.cache.module_id_to_idx, &mut output).await;
+      apply_module_side_effects_overrides(
+        &self.options,
+        &self.plugin_driver.module_side_effects_overrides,
+        &mut output,
+      )
+      .await?;
       if is_incremental {
         self.cache.set_snapshot(output.make_copy());
       }
-      result?;
       return Ok(output);
     }
 
     self.cache.merge(output, &self.plugin_driver)?;
-    self.cache.update_defer_sync_data(&self.options).await?;
+    self
+      .cache
+      .apply_module_side_effects_overrides(
+        &self.options,
+        &self.plugin_driver.module_side_effects_overrides,
+      )
+      .await?;
     Ok(self.cache.create_output())
   }
 

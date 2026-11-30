@@ -22,7 +22,7 @@ export default defineConfig({
 });
 ```
 
-`maxSize` 使用转换后的源代码大小，并在渲染、代码压缩和传输压缩前按 chunk 求和。默认值为 `0`（禁用）；`Infinity` 表示取消大小限制。
+`maxSize` 使用转换后的源代码大小，或 `load` 或 `transform` 钩子返回的 `declaredModuleSize`，并在渲染、代码压缩和传输压缩前按 chunk 求和。默认值为 `0`（禁用），`Infinity` 表示取消大小限制。
 
 入口和手动 chunk 不会被内联。动态导入也会加载的公共 chunk 可以内联到静态导入它的 chunk 中；之后动态导入会加载一个只负责注册该模块的文件（参见[由 `import()` 加载的模块](#modules-loaded-with-import)）。只要 [`exclude`](/reference/TypeAlias.ExperimentalInlineCommonChunksOptions#exclude) 与任一模块匹配，整个公共 chunk 都不会被内联。
 
@@ -174,7 +174,7 @@ A 注册了辅助模块，并不会移除 B 文件中内嵌的副本；获取 B 
 
 少一次请求可能足以抵消复制小型辅助模块的成本。使用 `maxSize: Infinity` 时，A、B 和 C 共享的大型库也会面临同样的权衡：如果该库符合内联条件，加载三个入口就会传输三份库代码。运行时也会增加一个共享文件和执行开销。
 
-`maxSize` 检查的是 chunk 的源代码大小，而不是副本为用户会话增加的总字节数。因此，chunk 数量减少并不保证加载更快。决定是否启用内联或提高阈值之前，请比较应用首次加载和后续导航时启用与未启用内联的加载时间，并考虑缓存复用。
+`maxSize` 检查的是 chunk 的源代码大小，而不是副本为用户会话增加的总字节数。因此，chunk 数量减少并不保证加载更快。[`maxDuplicatedSize`](/reference/TypeAlias.ExperimentalInlineCommonChunksOptions#maxduplicatedsize) 限制副本的大小。当公共 chunk 的大小乘以额外副本数量（不计第一份）达到该值时，该 chunk 会保留为独立文件。默认值为 `Infinity`，合适的值取决于应用。决定是否启用内联或提高阈值之前，请比较应用首次加载和后续导航时启用与未启用内联的加载时间，并考虑缓存复用。
 
 ## 优化
 

@@ -1,4 +1,5 @@
 use arcstr::ArcStr;
+use async_lock::Mutex as TokioMutex;
 use rolldown::{Bundler, BundlerBuilder, BundlerConfig};
 use rolldown_common::{
   BundleMode, Log, LogLevel, NormalizedBundlerOptions, ScanMode, WatcherChangeKind,
@@ -14,7 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use sugar_path::SugarPath;
-use tokio::sync::Mutex as TokioMutex;
 
 use crate::event::{BundleEndEventData, BundleStartEventData, WatchErrorEventData};
 use crate::task_fs_event_handler::TaskFsEventHandler;
@@ -312,11 +312,14 @@ impl WatchTask {
     }
   }
 
-  /// Close the bundler (calls `closeBundle` plugin hook for the last built bundle, if any).
   #[tracing::instrument(level = "debug", skip_all)]
   pub(crate) async fn close(&self) -> anyhow::Result<()> {
     let mut bundler = self.bundler.lock().await;
-    bundler.close().await.map_err(Into::into)
+    let result = bundler.close().await;
+    if let Some(handle) = &bundler.last_bundle_handle {
+      handle.plugin_driver().clear();
+    }
+    result.map_err(Into::into)
   }
 
   fn is_watched_file(&self, path: &str) -> bool {

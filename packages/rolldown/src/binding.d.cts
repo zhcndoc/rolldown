@@ -892,13 +892,13 @@ export interface JSONSourceMap {
    * This value is prepended to the individual entries in the "source" field.
    */
   sourceRoot?: string
-  /** A list of original sources used by the "mappings" entry. */
-  sources: Array<string>
+  /** A list of original sources used by the "mappings" entry, with `None` for unknown names. */
+  sources: Array<string | null>
   /**
    * An optional list of source content, useful when the "source" can't be hosted.
    * The contents are listed in the same order as the sources in line 5. "null" may be used if some original sources should be retrieved by name.
    */
-  sourcesContent?: Array<string | undefined | null>
+  sourcesContent?: Array<string | null>
   /** A list of symbol names used by the "mappings" entry. */
   names: Array<string>
   /** An optional field containing the debugId for this sourcemap. */
@@ -917,7 +917,7 @@ export interface SourceMap {
   mappings: string
   names: Array<string>
   sourceRoot?: string
-  sources: Array<string>
+  sources: Array<string | null>
   sourcesContent?: Array<string>
   version: number
   ignoreList?: Array<number>
@@ -1553,6 +1553,34 @@ export interface TypeScriptOptions {
   rewriteImportExtensions?: 'rewrite' | 'remove' | boolean
 }
 
+export declare class Watcher {
+  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null)
+  add(paths: Array<string>): void
+  remove(paths: Array<string>): void
+  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean
+  close(): void
+  ref(): void
+  unref(): void
+}
+
+export interface WatcherEvent {
+  kind: string
+  path?: string
+  isDir?: boolean
+  error?: string
+}
+
+export interface WatcherOptions {
+  usePolling?: boolean
+  pollInterval?: number
+  compareContentsForPolling?: boolean
+  useDebounce?: boolean
+  debounceDelay?: number
+  debounceTickRate?: number
+  followSymlinks?: boolean
+  ignored?: Array<string>
+}
+
 export declare class BindingBundleEndEventData {
   output: string
   duration: number
@@ -1578,13 +1606,25 @@ export declare class BindingCallableBuiltinPlugin {
   constructor(plugin: BindingBuiltinPlugin)
   getOrder(hookName: string): string | null
   resolveId(id: string, importer?: string | undefined | null, options?: BindingHookJsResolveIdOptions | undefined | null): Promise<BindingHookJsResolveIdOutput | undefined | null>
-  load(id: string): Promise<BindingHookJsLoadOutput | undefined | null>
+  load(id: string): Promise<BindingHookLoadOutput | undefined | null>
   transform(code: string, id: string, options: BindingTransformHookExtraArgs): Promise<BindingHookTransformOutput | undefined | null>
   watchChange(path: string, event: BindingJsWatchChangeEvent): Promise<undefined>
 }
 
 export declare class BindingChunkingContext {
   getModuleInfo(moduleId: string): BindingModuleInfo | null
+  /**
+   * `getModuleInfo(moduleId)?.moduleSideEffects`, without copying the rest of the info. See
+   * `BindingPluginContext.getModuleSideEffects` for `callOption`.
+   */
+  getModuleSideEffects(moduleId: string, callOption?: (id: string, external: boolean) => boolean | undefined | null): boolean | 'no-treeshake' | null
+  /**
+   * A write to `getModuleInfo(moduleId).moduleSideEffects`. `null` and `undefined` mean
+   * "not decided". See `BindingPluginContext.setModuleSideEffects` for `callOption`.
+   * A write after `buildEnd` is ignored. Returns `true` for the first one in a build, so the
+   * caller can warn.
+   */
+  setModuleSideEffects(moduleId: string, sideEffects: boolean | 'no-treeshake' | null | undefined, callOption?: (id: string, external: boolean) => boolean | undefined | null): boolean
 }
 
 /** A decoded source map with mappings as an array of arrays instead of VLQ-encoded string. */
@@ -1612,7 +1652,7 @@ export declare class BindingDecodedMap {
 }
 
 export declare class BindingDevEngine {
-  constructor(options: BindingBundlerOptions, devOptions?: BindingDevOptions | undefined | null)
+  constructor(options: BindingBundlerOptions, devOptions: BindingDevOptions)
   run(): Promise<void>
   ensureCurrentBuildFinish(): Promise<void>
   getBundleState(): Promise<BindingBundleState>
@@ -1735,6 +1775,18 @@ export declare class BindingMagicString {
    */
   slice(start?: number | undefined | null, end?: number | undefined | null): string
   /**
+   * Returns the UTF-16 indices in the original source that `addSourcemapLocation()` registers.
+   * Each index appears once. The indices are in ascending order.
+   */
+  get sourcemapLocations(): Array<number>
+  /**
+   * Registers a UTF-16 index in the original source for maps with `hires: false`.
+   * If the index falls within a non-newline character in an unedited piece,
+   * the map includes a segment for that index.
+   * The `offset` option does not change this index.
+   */
+  addSourcemapLocation(index: number): void
+  /**
    * Generates a source map for the transformations applied to this MagicString.
    * Returns a BindingSourceMap object with version, file, sources, sourcesContent, names, mappings.
    */
@@ -1803,8 +1855,10 @@ export declare class BindingNormalizedOptions {
 }
 
 export declare class BindingOutputAsset {
-  dropInner(): ExternalMemoryStatus
+  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
+  trackExternalMemory(): void
   getFileName(): string
+  getImmutable(): boolean
   getOriginalFileName(): string | null
   getOriginalFileNames(): Array<string>
   getSource(): BindingAssetSource
@@ -1813,7 +1867,8 @@ export declare class BindingOutputAsset {
 }
 
 export declare class BindingOutputChunk {
-  dropInner(): ExternalMemoryStatus
+  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
+  trackExternalMemory(): void
   getIsEntry(): boolean
   getIsDynamicEntry(): boolean
   getFacadeModuleId(): string | null
@@ -1823,6 +1878,7 @@ export declare class BindingOutputChunk {
   getModules(): BindingModules
   getImports(): Array<string>
   getDynamicImports(): Array<string>
+  getImmutable(): boolean
   getCode(): string
   /**
    * Identity of the shared chunk data behind this object. Two `BindingOutputChunk` objects with the same
@@ -1837,13 +1893,27 @@ export declare class BindingOutputChunk {
 }
 
 export declare class BindingPluginContext {
-  load(rawId: string, attributes: Record<string, string>, sideEffects: boolean | 'no-treeshake' | undefined, packageJsonPath?: string): Promise<void>
+  load(rawId: string, attributes: Record<string, string>, sideEffects: boolean | 'no-treeshake' | undefined, resolveDependencies: boolean, options?: BindingPluginContextLoadOptions): Promise<void>
   resolve(specifier: string, importer?: string | undefined | null, extraOptions?: BindingPluginContextResolveOptions | undefined | null): Promise<BindingPluginContextResolvedId | null>
   emitFile(file: BindingEmittedAsset, assetFilename?: string | undefined | null, fnSanitizedFileName?: string | undefined | null): string
   emitChunk(file: BindingEmittedChunk): string
   emitPrebuiltChunk(file: BindingEmittedPrebuiltChunk): string
   getFileName(referenceId: string): string
   getModuleInfo(moduleId: string): BindingModuleInfo | null
+  /**
+   * `getModuleInfo(moduleId)?.moduleSideEffects`, without copying the rest of the info.
+   * `callOption` is the `treeshake.moduleSideEffects` function, if the option is one. It runs
+   * only when the value needs it and no earlier call for the module left a result.
+   */
+  getModuleSideEffects(moduleId: string, callOption?: (id: string, external: boolean) => boolean | undefined | null): boolean | 'no-treeshake' | null
+  /**
+   * A write to `getModuleInfo(moduleId).moduleSideEffects`. `null` and `undefined` mean
+   * "not decided". After such a write, the module shows the value without hooks, so
+   * `callOption` runs here if that value needs it. Tree shaking then reuses the result.
+   * A write after `buildEnd` is ignored. Returns `true` for the first one in a build, so the
+   * caller can warn.
+   */
+  setModuleSideEffects(moduleId: string, sideEffects: boolean | 'no-treeshake' | null | undefined, callOption?: (id: string, external: boolean) => boolean | undefined | null): boolean
   getModuleIds(): Array<string>
   addWatchFile(file: string): void
 }
@@ -1936,12 +2006,6 @@ export declare class BindingWatcherEvent {
   watchChangeData(): BindingWatcherChangeData
 }
 
-export declare class ParallelJsPluginRegistry {
-  id: number
-  workerCount: number
-  constructor(workerCount: number)
-}
-
 export declare class TraceSubscriberGuard {
   close(): void
 }
@@ -1979,7 +2043,7 @@ export interface BindingBuiltinPlugin {
   options?: unknown
 }
 
-export type BindingBuiltinPluginName = 'builtin:bundle-analyzer' | 'builtin:esm-external-require' | 'builtin:isolated-declaration' | 'builtin:replace' | 'builtin:vite-alias' | 'builtin:vite-build-import-analysis' | 'builtin:vite-dynamic-import-vars' | 'builtin:vite-import-glob' | 'builtin:vite-json' | 'builtin:vite-load-fallback' | 'builtin:vite-manifest' | 'builtin:vite-module-preload-polyfill' | 'builtin:vite-react-refresh-wrapper' | 'builtin:vite-reporter' | 'builtin:vite-resolve' | 'builtin:vite-transform' | 'builtin:vite-web-worker-post' | 'builtin:oxc-runtime'
+export type BindingBuiltinPluginName = 'builtin:bundle-analyzer' | 'builtin:esm-external-require' | 'builtin:inject' | 'builtin:isolated-declaration' | 'builtin:replace' | 'builtin:vite-alias' | 'builtin:vite-build-import-analysis' | 'builtin:vite-dynamic-import-vars' | 'builtin:vite-import-glob' | 'builtin:vite-json' | 'builtin:vite-load-fallback' | 'builtin:vite-manifest' | 'builtin:vite-module-preload-polyfill' | 'builtin:vite-react-refresh-wrapper' | 'builtin:vite-reporter' | 'builtin:vite-resolve' | 'builtin:vite-transform' | 'builtin:vite-web-worker-post' | 'builtin:oxc-runtime'
 
 export interface BindingBundleAnalyzerPluginConfig {
   /** Output filename for the bundle analysis data (default: "analyze-data.json") */
@@ -1991,7 +2055,6 @@ export interface BindingBundleAnalyzerPluginConfig {
 export interface BindingBundlerOptions {
   inputOptions: BindingInputOptions
   outputOptions: BindingOutputOptions
-  parallelPluginsRegistry?: ParallelJsPluginRegistry
 }
 
 export interface BindingBundleState {
@@ -2039,11 +2102,13 @@ export interface BindingChecksOptions {
   shimmedExport?: boolean
   deprecatedImportAssertion?: boolean
   invalidImportAttribute?: boolean
+  droppedImportAttribute?: boolean
 }
 
 export interface BindingChunkImportMap {
   baseUrl?: string
   fileName?: string
+  include?: Array<BindingStringOrRegex>
 }
 
 export declare enum BindingChunkModuleOrderBy {
@@ -2087,12 +2152,6 @@ export interface BindingCompilerOptions {
   rootDirs?: Array<string>
 }
 
-export interface BindingDeferSyncScanData {
-  /** ModuleId */
-  id: string
-  sideEffects?: boolean | 'no-treeshake'
-}
-
 export interface BindingDevOptions {
   onHmrUpdates?: undefined | ((result: BindingResult<[BindingClientHmrUpdate[], string[]]>) => void | Promise<void>)
   onOutput?: undefined | ((result: BindingResult<BindingOutputs>) => void | Promise<void>)
@@ -2128,6 +2187,7 @@ export interface BindingDevWatchOptions {
 export interface BindingEmittedAsset {
   name?: string
   fileName?: string
+  immutable?: boolean
   originalFileName?: string
   source: BindingAssetSource
 }
@@ -2142,6 +2202,7 @@ export interface BindingEmittedChunk {
 
 export interface BindingEmittedPrebuiltChunk {
   fileName: string
+  immutable?: boolean
   name?: string
   code: string
   exports?: Array<string>
@@ -2305,11 +2366,7 @@ export interface BindingEsmExternalRequirePluginConfig {
 }
 
 export interface BindingExperimentalDevModeOptions {
-  host?: string
-  port?: number
   implement: string
-  /** @deprecated Common runtime injection will be disabled by default in the future. */
-  skipCommonRuntimeInjection?: boolean
   lazy?: boolean
   hotUpdate?: boolean
 }
@@ -2353,12 +2410,6 @@ export interface BindingHookFilter {
   value?: Array<Array<BindingFilterToken>>
 }
 
-export interface BindingHookJsLoadOutput {
-  code: string
-  map?: string
-  moduleSideEffects?: boolean | 'no-treeshake'
-}
-
 export interface BindingHookJsResolveIdOptions {
   isEntry?: boolean
   /**
@@ -2394,6 +2445,7 @@ export interface BindingHookLoadExtraArgs {
 export interface BindingHookLoadOutput {
   code: string
   moduleSideEffects?: boolean | 'no-treeshake'
+  declaredModuleSize?: number
   map?: BindingSourcemap
   moduleType?: string
 }
@@ -2474,6 +2526,8 @@ export interface BindingHookResolveIdOutput {
    * `experimental.importAttributes`.
    */
   attributes?: Record<string, string>
+  /** @internal See `ResolvedId::module_options_receipt`. */
+  moduleOptionsReceipt?: number
 }
 
 export type BindingHookSideEffects = boolean | string
@@ -2481,6 +2535,7 @@ export type BindingHookSideEffects = boolean | string
 export interface BindingHookTransformOutput {
   code?: string
   moduleSideEffects?: BindingHookSideEffects
+  declaredModuleSize?: number
   /**
    * A sourcemap, or `null` to explicitly signal "no sourcemap" (distinct from
    * omitting the field, which mirrors Rollup's "possibly broken" semantics).
@@ -2516,12 +2571,20 @@ export interface BindingInjectImportNamespace {
   from: string
 }
 
+export interface BindingInjectPluginConfig {
+  values: Array<BindingInjectImport>
+  include?: Array<BindingStringOrRegex>
+  exclude?: Array<BindingStringOrRegex>
+  cwd?: string
+}
+
 /**
  * `output.codeSplitting.experimentalInlineCommonChunks`. `exclude` entries use the same shape
  * as `BindingMatchGroup.test`, including the batched function shim.
  */
 export interface BindingInlineCommonChunksOptions {
   maxSize?: number
+  maxDuplicatedSize?: number
   exclude?: Array<string | RegExp | ((ids: Array<string>) => Uint8Array)>
 }
 
@@ -2538,7 +2601,7 @@ export interface BindingInputItem {
 export interface BindingInputOptions {
   external?: Array<string | RegExp> | ((source: string, importer: string | undefined, isResolved: boolean) => boolean)
   input: Array<BindingInputItem>
-  plugins: (BindingBuiltinPlugin | BindingPluginOptions | undefined)[]
+  plugins: (BindingBuiltinPlugin | BindingPluginOptions)[]
   resolve?: BindingResolveOptions
   shimMissingExports?: boolean
   platform?: 'node' | 'browser' | 'neutral'
@@ -2556,12 +2619,13 @@ export interface BindingInputOptions {
   watch?: BindingWatchOption
   keepNames?: boolean
   checks?: BindingChecksOptions
-  deferSyncScanData?: undefined | (() => BindingDeferSyncScanData[])
   /** Asked for while the build is closing, so what it returns includes `closeBundle`. */
   pluginTimings?: undefined | (() => BindingPluginTimingsMeasurement)
   makeAbsoluteExternalsRelative?: BindingMakeAbsoluteExternalsRelative
   devtools?: BindingDevtoolsOptions
   invalidateJsSideCache?: () => void
+  resetJsModuleOptions?: (moduleIds: string[] | null) => void
+  createJsModuleOptions?: (moduleId: string, moduleOptionsReceipt: number | null) => void
   preserveEntrySignatures?: BindingPreserveEntrySignatures
   optimization?: BindingOptimization
   context?: string
@@ -2737,7 +2801,7 @@ export interface BindingOutputOptions {
   intro?: string | ((chunk: BindingRenderedChunk) => MaybePromise<VoidNullable<string>>)
   outro?: string | ((chunk: BindingRenderedChunk) => MaybePromise<VoidNullable<string>>)
   paths?: Record<string, string> | ((id: string) => string)
-  plugins: (BindingBuiltinPlugin | BindingPluginOptions | undefined)[]
+  plugins: (BindingBuiltinPlugin | BindingPluginOptions)[]
   sourcemap?: 'file' | 'inline' | 'hidden'
   sourcemapFileNames?: string | ((chunk: PreRenderedChunk) => string)
   sourcemapBaseUrl?: string
@@ -2776,6 +2840,16 @@ export interface BindingOverwriteOptions {
   storeName?: boolean
 }
 
+/** The options of `BindingPluginContext.load` that a call can leave out. */
+export interface BindingPluginContextLoadOptions {
+  packageJsonPath?: string
+  /**
+   * The receipt of the module options that `this.load` saved on the JS side. They apply only
+   * when this call creates the module.
+   */
+  moduleOptionsReceipt?: number
+}
+
 export interface BindingPluginContextResolvedId {
   /** The resolved id without its import attributes. */
   id: string
@@ -2783,6 +2857,8 @@ export interface BindingPluginContextResolvedId {
   packageJsonPath?: string
   external: boolean | 'absolute' | 'relative'
   moduleSideEffects?: boolean | 'no-treeshake'
+  /** @internal See `ResolvedId::module_options_receipt`. */
+  moduleOptionsReceipt?: number
 }
 
 export interface BindingPluginContextResolveOptions {
@@ -2876,6 +2952,8 @@ export interface BindingPluginTiming {
   hook: string
   calls: number
   ms: number
+  /** The longest single call. */
+  maxMs: number
   maxInFlight: number
   /** How much of `ms` is double counted because calls overlapped. */
   overlapMs: number
@@ -2890,11 +2968,6 @@ export interface BindingPluginTimingsMeasurement {
   /** Wall time in which any measured callback was running, counting overlap once. */
   busyMs: number
   rows: Array<BindingPluginTiming>
-}
-
-export interface BindingPluginWithIndex {
-  index: number
-  plugin: BindingPluginOptions
 }
 
 export interface BindingPreRenderedAsset {
@@ -2948,9 +3021,7 @@ export interface BindingResolveOptions {
   yarnPnp?: boolean
 }
 
-export interface BindingSourcemap {
-  inner: string | BindingJsonSourcemap
-}
+export type BindingSourcemap = string | BindingJsonSourcemap
 
 export interface BindingSourceMapOptions {
   /** The filename for the generated file (goes into `map.file`) */
@@ -3061,7 +3132,6 @@ export interface BindingViteAliasPluginConfig {
 export interface BindingViteBuildImportAnalysisPluginConfig {
   preloadCode: string
   insertPreload: boolean
-  optimizeModulePreloadRelativePaths: boolean
   renderBuiltUrl: boolean
   isRelativeBase: boolean
 }
@@ -3203,11 +3273,6 @@ export interface ExtensionAliasItem {
   replacements: Array<string>
 }
 
-export interface ExternalMemoryStatus {
-  freed: boolean
-  reason?: string
-}
-
 export type FilterTokenKind = 'Id' | 'ImporterId' | 'Code' | 'ModuleType' | 'And' | 'Or' | 'Not' | 'Include' | 'Exclude' | 'CleanUrl' | 'QueryKey' | 'QueryValue'
 
 /**
@@ -3228,13 +3293,14 @@ export interface JsOutputAsset {
   names: Array<string>
   originalFileNames: Array<string>
   filename: string
+  immutable?: boolean
   source: BindingAssetSource
 }
 
 /**
- * What a `generateBundle` or `writeBundle` hook changed in an output chunk. A field that is left
- * out is a property the plugin did not change, so the chunk keeps its value, which is never copied
- * through JavaScript. See `collectChunkChange` in
+ * What a `generateBundle` or `writeBundle` hook changed in an output chunk. Rust fills omitted
+ * fields from the existing chunk and clears `immutable` on a rename without an explicit value.
+ * See `collectChunkChange` in
  * `packages/rolldown/src/utils/transform-to-rollup-output.ts`.
  */
 export interface JsOutputChunk {
@@ -3244,6 +3310,7 @@ export interface JsOutputChunk {
    * `isEntry`, when napi picks a side of `Either<JsOutputChunk, JsOutputAsset>`.
    */
   isEntry: boolean
+  immutable?: boolean
   code?: string
   /** `null` removes the map. */
   map?: BindingSourcemap | null
@@ -3284,8 +3351,6 @@ export interface PreRenderedChunk {
   exports: Array<string>
 }
 
-export declare function registerPlugins(id: number, plugins: Array<BindingPluginWithIndex>): void
-
 /**
  * Starts a new measuring window: the peak restarts from the current live
  * bytes and the counts restart from zero. No-op when the binding was built
@@ -3308,32 +3373,4 @@ export declare function startAsyncRuntime(): void
 
 export interface ViteImportGlobMeta {
   isSubImportsPattern?: boolean
-}
-
-export declare class Watcher {
-  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null)
-  add(paths: Array<string>): void
-  remove(paths: Array<string>): void
-  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean
-  close(): void
-  ref(): void
-  unref(): void
-}
-
-export interface WatcherEvent {
-  kind: string
-  path?: string
-  isDir?: boolean
-  error?: string
-}
-
-export interface WatcherOptions {
-  usePolling?: boolean
-  pollInterval?: number
-  compareContentsForPolling?: boolean
-  useDebounce?: boolean
-  debounceDelay?: number
-  debounceTickRate?: number
-  followSymlinks?: boolean
-  ignored?: Array<string>
 }

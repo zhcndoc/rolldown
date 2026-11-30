@@ -122,55 +122,34 @@ const input = createComponent('input');
 
 ## 将整个模块标记为无副作用
 
-虽然你可以标记单个表达式或函数，但你也可以将整个模块标记为无副作用。如果你将某个模块标记为无副作用，那么当它的导出都没有被使用时，Rolldown 会将该模块中的每条语句都视为无副作用。
+将模块标记为无副作用后，Rolldown 可以移除 `import './setup.js'` 这类不绑定名称的导入。当 Rolldown 跳过某个模块的求值时，只能通过该模块求值触达的依赖也会被跳过，即使这些依赖有副作用。
 
-::: details “它的导出都没有被使用”是什么意思？
+如果模块是入口，或必须执行才能提供模块自身定义的导出或命名空间对象，Rolldown 会保留其顶层副作用，并照常通过 tree-shaking 移除未使用的纯语句。
 
-这里指的是**在模块自身中定义**的导出，而不是从其他模块重新导出的内容。
+### 导出与重新导出 {#exports-and-re-exports}
+
+Rolldown 可以沿着无副作用模块中的具名重新导出、`export *` 或对已导入绑定的导出，找到定义该绑定的模块。
 
 ```js [utils.js]
-// 假设此文件被标记为无副作用
-window.loaded = true; // 副作用
+// utils.js is marked as side-effect-free
+console.log('utils initialized');
 
-// 在此文件中定义 - 计入“它的导出”
-export function add(a, b) {
-  return a + b;
-}
-
-// 从另一个文件重新导出 - 这些不计入
-export { multiply } from './math.js';
-export * from './math2.js';
-import { divide } from './math3.js';
-export { divide };
-```
-
-在这个示例中：
-
-- 如果你 `import { add } from './utils.js'`，则该模块被视为“已使用”，因为 `add` 是在 `utils.js` 中定义的
-- 如果你只 `import { multiply } from './utils.js'`，则该模块被视为“未使用”，因为 `multiply` 只是重新导出，并不是在这里定义的
-
-:::
-
-例如，考虑以下情况：
-
-```js
-// math.js
-window.myGlobal = 'hello'; // 副作用：修改全局变量
+import { multiply } from './math.js';
+export { multiply };
 
 export function add(a, b) {
   return a + b;
 }
-
-// main.js
-import './math.js';
-console.log('main');
 ```
 
-如果 `math.js` 被标记为无副作用，则输出将会是：
+将 `utils.js` 标记为无副作用后有以下行为。
 
-```js
-console.log('main');
-```
+- 如果没有其他代码需要 `utils.js`，不绑定名称的 `import './utils.js'` 会被移除。
+- 如果只使用了 `utils.js` 的 `multiply`，Rolldown 会直接将其解析到 `math.js`，跳过 `utils.js` 中的日志输出。
+- 如果通过 `import { add } from './utils.js'` 导入并使用 `add`，则会保留 `utils.js` 及其日志输出。
+- 如果通过 `import * as utils from './utils.js'` 导入并调用 `Object.keys(utils)`，就会使用命名空间对象，因此会保留 `utils.js` 及其日志输出。`utils.multiply` 这类可静态解析的属性访问则可以直接沿着重新导出找到定义。
+
+对于已导入的 `multiply`，`export { multiply as default }` 会转发该导入绑定。`export default multiply` 表达式会创建一个本地默认导出，并以 `multiply` 的值初始化。
 
 ::: details 关于 `import()` 呢？
 
@@ -199,52 +178,33 @@ console.log('main');
 
 :::
 
-:::: warning 这是有条件的
+### 重新导出与代码分割 {#re-exports-and-code-splitting}
 
-只有当模块的导出都没有被使用时，这些语句才会被视为无副作用。如果任何导出被使用，副作用就会被保留。
-
-::: details 示例
-
-例如，考虑以下情况：
+当多个入口从同一个无副作用的 [Barrel 模块](/glossary/barrel-module) 导入时，如果某个入口只使用转发的绑定，Rolldown 可以跳过该 Barrel 模块。其他入口如果使用在该模块中定义的绑定，仍可加载它。
 
 ```js
-// math.js（标记为无副作用）
-window.myGlobal = 'hello'; // 副作用：修改全局变量
+// barrel.js (marked as side-effect-free)
+import { HeavyService } from './heavy.js';
 
-export function add(a, b) {
-  return a + b;
-}
+console.log('barrel initialized');
 
-// main.js
-import { add } from './math.js';
-console.log('main', add(2, 3));
+export const createService = () => new HeavyService();
+export { light } from './light.js';
+
+// entry-light.js
+import { light } from './barrel.js';
+console.log(light());
+
+// entry-heavy.js
+import { createService } from './barrel.js';
+console.log(createService().run());
 ```
 
-输出将会是：
+将 `barrel.js` 标记为无副作用后，`entry-light.js` 会直接加载 `light.js`。`entry-heavy.js` 会加载 Barrel 模块及 `heavy.js`，并输出 `barrel initialized`。采用默认的副作用分析时，Rolldown 会检测到这条日志输出，两个入口都会加载 Barrel 模块。
 
-```js
-window.myGlobal = 'hello';
+### 如何将模块标记为无副作用 {#how-to-mark-a-module-as-side-effect-free}
 
-function add(a, b) {
-  return a + b;
-}
-
-console.log('main', add(2, 3));
-```
-
-另一方面，如果你将 `math.js` 中的每条语句都标记为无副作用，则输出将会是：
-
-```js
-function add(a, b) {
-  return a + b;
-}
-
-console.log('main', add(2, 3));
-```
-
-:::
-
-::::
+可以使用 `package.json` 中的 `sideEffects` 字段、[`treeshake.moduleSideEffects`](/reference/InputOptions.treeshake#modulesideeffects) 或插件钩子返回的 `moduleSideEffects`。
 
 #### `package.json` 中的 `sideEffects`
 
@@ -268,7 +228,7 @@ console.log('main', add(2, 3));
 }
 ```
 
-这会告诉 Rolldown，大多数文件都没有副作用，在未使用时可以被移除，但 `polyfill.js` 和 CSS 文件必须保留。
+这会将 `polyfill.js` 和匹配的 CSS 文件标记为有副作用。包中的其余文件都会被标记为无副作用。
 
 该数组支持 glob 模式（支持 `*`、`**`、`{a,b}`、`[a-z]`）。像 `*.css` 这样不包含 `/` 的模式会被视为 `**/*.css`。
 
@@ -293,10 +253,12 @@ export default {
   plugins: [
     {
       name: 'my-plugin',
-      resolveId(source) {
+      async resolveId(source, importer) {
         if (source === 'my-pure-module') {
+          const resolved = await this.resolve(source, importer, { skipSelf: true });
+          if (resolved === null) return null;
           return {
-            id: source,
+            ...resolved,
             moduleSideEffects: false,
           };
         }
@@ -307,13 +269,16 @@ export default {
 };
 ```
 
-用于判断模块副作用的优先级顺序为：
+Rolldown 按以下顺序判断模块的副作用。
 
 1. `transform` 钩子返回的 `moduleSideEffects`
 2. `load` 钩子返回的 `moduleSideEffects`
-3. `resolveId` 钩子返回的 `moduleSideEffects`
-4. [`treeshake.moduleSideEffects`](/reference/InputOptions.treeshake#modulesideeffects) 选项
-5. `package.json` 中的 `sideEffects` 字段
+3. 首次加载该模块时，`resolveId` 钩子为该次解析返回的 `moduleSideEffects`。
+4. [`treeshake.moduleSideEffects`](/reference/InputOptions.treeshake#modulesideeffects)，前提是该选项对当前模块给出了判断结果
+5. 被打包模块的 `package.json` 中的 `sideEffects` 字段。仅当模块由 Rolldown 自己的解析器解析时才会使用此字段。如果 `resolveId` 钩子返回的是 Rolldown 解析器通过 `this.resolve` 给出的结果，也适用。若钩子自行返回了 ID，例如虚拟模块的 ID，Rolldown 就不会使用该字段。
+6. 对被打包模块使用静态分析，对外部模块使用 Rolldown 默认的副作用假设
+
+选项值为默认的 `true`、规则未匹配或回调返回 `undefined` 时，Rolldown 会继续检查后续来源。如果钩子返回 `moduleSideEffects: true`，被打包的模块会直接进入静态分析，跳过选项和包的元数据。
 
 ## 示例：优化组件库
 

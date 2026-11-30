@@ -38,6 +38,9 @@ fn pure_esm_js_oxc_source_type(module_def_format: ModuleDefFormat) -> OxcSourceT
 pub struct ParseToEcmaAstResult {
   pub ast: EcmaAst,
   pub scoping: Scoping,
+  /// The extra symbol capacity that the final semantic build requested for facade symbols. See
+  /// [`crate::ast_scanner::facade_symbol_reserve`].
+  pub facade_symbol_reserve: u32,
   pub has_lazy_export: bool,
   pub warnings: Vec<BuildDiagnostic>,
   /// Whether JSX syntax should be preserved in the output, determined per-module
@@ -63,7 +66,6 @@ pub async fn parse_to_ecma_ast(
   } = ctx;
 
   let path = Path::new(resolved_id.id.raw_id());
-  let is_user_defined_entry = ctx.is_user_defined_entry;
 
   let (has_lazy_export, source, parsed_type) =
     pre_process_source(path, source, module_type, options)?;
@@ -104,11 +106,9 @@ pub async fn parse_to_ecma_ast(
 
   ecma_ast = plugin_driver
     .transform_ast(HookTransformAstArgs {
-      cwd: &options.cwd,
       ast: ecma_ast,
       id: resolved_id.id.as_str(),
       stable_id,
-      is_user_defined_entry,
       module_type,
     })
     .await?;

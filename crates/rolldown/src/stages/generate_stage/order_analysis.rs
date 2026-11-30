@@ -51,7 +51,7 @@ pub(super) struct OrderWrapPlan {
 }
 
 impl OrderWrapPlan {
-  fn insert(&mut self, module_idx: ModuleIdx) -> bool {
+  pub(super) fn insert(&mut self, module_idx: ModuleIdx) -> bool {
     self.modules.insert(module_idx)
   }
 
@@ -745,7 +745,6 @@ impl GenerateStage<'_> {
       &input,
       &reexport_usage,
       &mut probe_state,
-      self.options.code_splitting.is_disabled(),
       reverse_static_imports,
     );
     probe_state
@@ -1248,7 +1247,7 @@ impl GenerateStage<'_> {
     )
   }
 
-  fn is_order_wrap_eligible(&self, module_idx: ModuleIdx) -> bool {
+  pub(super) fn is_order_wrap_eligible(&self, module_idx: ModuleIdx) -> bool {
     if module_idx == self.link_output.runtime.id() {
       return false;
     }

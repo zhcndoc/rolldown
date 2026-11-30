@@ -275,3 +275,22 @@ globalThis.value.push('abc');
 - `entry-c.js`：`['bc', 'abc']`
 
 关于如何解决这个问题，有一些讨论。一种方法是在原始顺序会被破坏时，将模块移动到额外的公共 chunk 中，但这可能会使输出碎片化。Rolldown 则提供了 [`strictExecutionOrder`](/reference/OutputOptions.strictExecutionOrder)，它会包装 ESM 模块主体，使它们能够按照源码顺序运行，同时仍然保持 ESM 输出。当一个被包装的动态入口最终与其他代码共享其实现 chunk 时，重写后的 `import()` 会触发实现本身。严格模式只在仍然需要真实文件的地方发出一个很小的入口 facade —— 例如当另一个 chunk 静态加载该入口的 chunk 时，或者对于插件发出的 chunk —— 因此输出 chunk 的形状仍然可能发生变化。默认情况下，严格模式会包装每个符合条件的模块；实验性的 `onDemandWrapping` 模式则根据预测的 chunk 执行风险推导出一个保守的子集。
+
+即使所有入口都是静态入口，也可能改变模块的执行顺序。只被一个入口导入的模块会留在该入口的 chunk 中，而一个 chunk 的代码会在它导入的 chunk 执行之后才运行。下例中，即使该入口先导入这个模块，它也会在该入口所导入的公共 chunk 中的模块之后执行。
+
+```js
+// e0.js (included in `input` option)
+import './s1.js';
+
+// e1.js (included in `input` option)
+import './s0.js';
+import './s1.js';
+
+// s0.js
+console.log('s0');
+
+// s1.js
+console.log('s1');
+```
+
+两个入口都导入了 `s1.js`，因此它会进入公共 chunk，而 `s0.js` 会留在 `e1.js` 的 chunk 中。打包前，`e1.js` 先输出 `s0`，再输出 `s1`。打包后，它会先输出 `s1`，再输出 `s0`。如果代码依赖这个执行顺序，请启用 [`strictExecutionOrder`](/reference/OutputOptions.strictExecutionOrder)。

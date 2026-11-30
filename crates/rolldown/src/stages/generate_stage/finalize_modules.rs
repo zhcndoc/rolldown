@@ -49,7 +49,7 @@ impl GenerateStage<'_> {
           })
           .collect()
       };
-    // Off-strict, lowering never mutates the chunk graph, so the liveness guard cannot fire.
+    // Strict order lowering can leave assigned modules in removed chunks.
     let strict = self.options.is_strict_execution_order_enabled();
 
     let finalized = debug_span!("finalize_modules").in_scope(|| {
@@ -60,10 +60,12 @@ impl GenerateStage<'_> {
             let is_required_order_runtime =
               m.idx == self.link_output.runtime.id() && has_required_order_runtime;
             (self.link_output.metas[m.idx].is_included || is_required_order_runtime)
-              && (!strict || chunk_graph.module_is_in_live_chunk(*idx))
               // A record's modules are finalized per carrier, on clones, by
               // `finalize_inline_copies` below.
-              && !chunk_graph.module_to_chunk[*idx].is_some_and(|c| self.inline_state.is_record(c))
+              && chunk_graph.module_to_chunk[*idx].is_some_and(|chunk_idx| {
+                (!strict || chunk_graph.chunk_is_live(chunk_idx))
+                  && !self.inline_state.is_record(chunk_idx)
+              })
           })
         })
         .filter_map(|(idx, ast)| {
@@ -102,7 +104,7 @@ impl GenerateStage<'_> {
             inline_state: &self.inline_state,
           };
 
-          let (transferred_import_record, mut module_diagnostics) =
+          let (transferred_import_record, mut module_diagnostics, hoisted_names) =
             ctx.finalize_normal_module(ast, ast_scope);
           if let Some(callees) = bridge_callees.get(&chunk_idx) {
             module_diagnostics.extend(bare_bridge_callee(
@@ -114,15 +116,18 @@ impl GenerateStage<'_> {
 
           let payload =
             (!transferred_import_record.is_empty()).then_some((idx, transferred_import_record));
-          Some((payload, module_diagnostics))
+          Some((payload, module_diagnostics, idx, hoisted_names))
         })
         .collect::<Vec<_>>()
     });
 
     let mut transferred_imports = FxHashMap::default();
     let mut diagnostics = vec![];
-    for (payload, module_diagnostics) in finalized {
+    for (payload, module_diagnostics, idx, hoisted_names) in finalized {
       diagnostics.extend(module_diagnostics);
+      if !hoisted_names.is_empty() {
+        self.hoisted_keep_names.insert(idx, hoisted_names);
+      }
       let Some((idx, transferred_import_record)) = payload else {
         continue;
       };

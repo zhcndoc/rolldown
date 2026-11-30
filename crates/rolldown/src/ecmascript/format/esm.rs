@@ -1,18 +1,18 @@
 use itertools::Itertools;
 use rolldown_common::{
   AddonRenderContext, ChunkIdx, ExportsKind, ExternalModule, ModuleIdx, RUNTIME_MODULE_KEY,
-  Specifier, SymbolRef,
+  Specifier, StaticImport, SymbolRef,
 };
 use rolldown_sourcemap::SourceJoiner;
 use rolldown_utils::{
   concat_string,
   ecmascript::{escape_non_ascii, to_ecma_string_literal, to_module_import_export_name_with_ascii},
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
   share_factory::render_inline_records,
-  utils::{is_use_strict_directive, render_chunk_directives},
+  utils::{is_use_strict_directive, render_chunk_directives, render_hoisted_keep_names},
 };
 use crate::{
   ecmascript::ecma_generator::{RenderedModuleSource, RenderedModuleSources},
@@ -57,9 +57,22 @@ pub fn render_esm<'code>(
   if let Some(imports) = render_esm_chunk_imports(ctx) {
     source_joiner.append_source(imports);
   }
+  if module_sources.first().is_none_or(|m| m.module_idx != ctx.link_output.runtime.id()) {
+    render_hoisted_keep_names(ctx, &mut source_joiner);
+  }
 
-  // Registrations and bridges of inline common chunk records come right after the imports and
-  // before anything of this file's own runs.
+  if let Some((_, factory)) = ctx.chunk.node_require_import() {
+    let name = ctx.link_output.symbol_db.canonical_name_for_or_original(
+      ctx.link_output.runtime.resolve_symbol("__require"),
+      &ctx.chunk.canonical_names,
+    );
+    // The function is hoisted so a wrapper in a cycle can use it before this file's body runs.
+    source_joiner.append_source(format!(
+      "function {name}() {{\n\tconst require = {factory}(import.meta.url);\n\t{name} = () => require;\n\treturn require;\n}}\n"
+    ));
+  }
+
+  // Register inline common chunk records and initialize their bridges before this file's module bodies run.
   render_inline_records(ctx, &mut source_joiner, carried_sources);
 
   if let Some(entry_module) = ctx.chunk.entry_module(&ctx.link_output.module_table) {
@@ -109,10 +122,7 @@ fn render_chunk_content<'code>(
   module_sources: &'code [RenderedModuleSource],
   source_joiner: &mut SourceJoiner<'code>,
 ) {
-  // Dev mode: every chunk carries a graph-rows prelude for the client-side HMR walk.
-  // It references `__rolldown_runtime__`, so in the chunk that defines the runtime it
-  // must land right after the runtime module; everywhere else it comes first (the
-  // global is guaranteed by the chunk's ESM import of the runtime-carrying chunk).
+  // Dev chunks register graph rows for HMR after the runtime is available and before the user modules run.
   let mut dev_graph_prelude = if ctx.options.is_dev_mode_enabled() {
     crate::hmr::module_graph_delta::render_register_graph_source(
       &ctx.link_output.module_table,
@@ -146,6 +156,9 @@ fn render_chunk_content<'code>(
       if let Some(prelude) = dev_graph_prelude.take_if(|_| is_runtime_module(*module_idx)) {
         source_joiner.append_source(prelude);
       }
+      if *module_idx == ctx.link_output.runtime.id() {
+        render_hoisted_keep_names(ctx, source_joiner);
+      }
     },
   );
 }
@@ -153,8 +166,57 @@ fn render_chunk_content<'code>(
 fn render_esm_chunk_imports(ctx: &GenerateContext<'_>) -> Option<String> {
   let mut s = String::new();
   let ascii_only = ctx.options.charset.is_ascii();
-  ctx.chunk.imports_from_other_chunks.iter().for_each(|(exporter_id, items)| {
-    let importee_chunk = &ctx.chunk_graph.chunk_table[*exporter_id];
+  let require_import = ctx.chunk.node_require_import();
+  let local_require = require_import.map(|_| ctx.link_output.runtime.resolve_symbol("__require"));
+  let direct_external_imports = ctx
+    .chunk
+    .direct_imports_from_external_modules
+    .iter()
+    .map(|(importee_id, named_imports)| (*importee_id, named_imports))
+    .collect::<FxHashMap<_, _>>();
+  let mut rendered_external_import_namespace_modules = FxHashSet::default();
+  // The chunk imports and the external imports in the order of `static_imports`. An entry-level
+  // `export *` from an external module is written after the imports.
+  for static_import in &ctx.chunk.static_imports {
+    let exporter_id = match *static_import {
+      StaticImport::Chunk(exporter_id) => exporter_id,
+      StaticImport::External(importee_id) => {
+        let named_imports = direct_external_imports.get(&importee_id);
+        let factory = require_import.filter(|&(module, _)| module == importee_id);
+        if named_imports.is_none() && factory.is_none() {
+          continue;
+        }
+        let importee = &ctx.link_output.module_table[importee_id]
+          .as_external()
+          .expect("Should be external module here");
+        if let Some(named_imports) = named_imports {
+          let mut has_importee_imported = false;
+          s += &render_named_imports(
+            ctx,
+            importee,
+            named_imports.iter(),
+            &mut has_importee_imported,
+            &mut rendered_external_import_namespace_modules,
+          );
+        }
+        if let Some((_, name)) = factory {
+          s += &create_import_declaration(
+            vec![format!("createRequire as {name}")],
+            &[],
+            &importee.get_import_path(ctx.chunk, ctx.resolved_paths),
+            importee.attributes.to_with_clause(ascii_only),
+            ascii_only,
+          );
+        }
+        continue;
+      }
+    };
+    let items = ctx
+      .chunk
+      .imports_from_other_chunks
+      .get(&exporter_id)
+      .expect("every chunk of `static_imports` is in `imports_from_other_chunks`");
+    let importee_chunk = &ctx.chunk_graph.chunk_table[exporter_id];
     let mut default_alias = vec![];
     // Track seen canonical refs to avoid duplicate imports.
     // Multiple import_refs can resolve to the same canonical_ref (e.g., re-exports from CJS modules),
@@ -164,6 +226,10 @@ fn render_esm_chunk_imports(ctx: &GenerateContext<'_>) -> Option<String> {
       .iter()
       .filter_map(|item| {
         let canonical_ref = ctx.link_output.symbol_db.canonical_ref_for(item.import_ref);
+        // This chunk declares `__require` locally. The static import evaluates the runtime chunk.
+        if Some(canonical_ref) == local_require {
+          return None;
+        }
         // Skip if we've already processed this canonical symbol
         if !seen_canonical_refs.insert(canonical_ref) {
           return None;
@@ -173,7 +239,7 @@ fn render_esm_chunk_imports(ctx: &GenerateContext<'_>) -> Option<String> {
           .symbol_db
           .canonical_name_for_or_original(canonical_ref, &ctx.chunk.canonical_names);
         let rendered_imported = escape_non_ascii(imported, ascii_only);
-        let alias = &ctx.render_export_items_index_vec[*exporter_id]
+        let alias = &ctx.render_export_items_index_vec[exporter_id]
           .get(&item.import_ref)
           .expect("should have export item index")[0];
         if alias.as_str() == imported {
@@ -200,22 +266,7 @@ fn render_esm_chunk_imports(ctx: &GenerateContext<'_>) -> Option<String> {
       None,
       ascii_only,
     ));
-  });
-  let mut rendered_external_import_namespace_modules = FxHashSet::default();
-  // render external imports
-  ctx.chunk.direct_imports_from_external_modules.iter().for_each(|(importee_id, named_imports)| {
-    let importee = &ctx.link_output.module_table[*importee_id]
-      .as_external()
-      .expect("Should be external module here");
-    let mut has_importee_imported = false;
-    s += &render_named_imports(
-      ctx,
-      importee,
-      named_imports.iter(),
-      &mut has_importee_imported,
-      &mut rendered_external_import_namespace_modules,
-    );
-  });
+  }
   (!s.is_empty()).then_some(s)
 }
 

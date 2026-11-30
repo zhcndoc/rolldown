@@ -99,24 +99,34 @@ Rolldown 的原生 MagicString 实现用 Rust 重写了核心功能，带来了�
 
 **Source Map 生成：**
 
+- `addSourcemapLocation(index)` 为 `hires: false` 的 source map 在原始源码中注册一个 UTF-16 索引。`offset` 选项不会改变该索引。`sourcemapLocations` 属性按升序返回注册的索引，每个索引只出现一次。
 - `generateMap(options?)` - 生成一个 source map 对象，其 `toString()` 会返回 JSON 字符串形式的 map，`toUrl()` 会返回 data URL
   - `options.source` - 源文件名
   - `options.includeContent` - 在 map 中包含原始源代码
   - `options.hires` - 高分辨率模式：`true`、`false` 或 `"boundary"`。默认值为实例的 `hires` 选项；未设置该选项时为 `false`
+- `generateDecodedMap(options?)` - 生成一个包含已解码 `mappings` 的 source map 对象。其 `mappings` 是一个数组，其中每行对应一个映射段数组。它接受与 `generateMap` 相同的选项
+
+`generateMap()` 和 `generateDecodedMap()` 生成的 map 会包含输出末尾没有映射段的行。
 
 构造函数还接受 `hires` 选项，这是 `magic-string` 所没有的：`new RolldownMagicString(code, { hires: false })`。该选项会设置从此实例生成的 source map 的分辨率。
 
-当 `transform` 或 `renderChunk` hook 返回原生 MagicString 且未提供 `map` 时，Rolldown 会为该步骤生成 map。它会使用 MagicString 的 `hires` 选项；未设置时则使用 `"boundary"`。使用 `"boundary"` 时，该 map 与链中的其他 map 合成后，输出 source map 会保留列位置和名称。使用 `hires: false` 时，该步骤的 map 更小、生成更快，但其中的每个位置都会映射到所在行的开头。
+当 `transform` 或 `renderChunk` hook 返回原生 MagicString 且未提供 `map` 时，Rolldown 会为该步骤生成 map。它会使用 MagicString 的 `hires` 选项；未设置时则使用 `"boundary"`。使用 `"boundary"` 时，该 map 与链中的其他 map 合成后，输出 source map 会保留列位置和名称。使用 `hires: false` 时，该步骤的 map 因为映射段更少而更小，生成也更快。使用 `hires: true` 时，该步骤的 map 更大，生成也更慢。最终的 source map 通常与使用 `"boundary"` 时具有相同的位置，因为 Rolldown 在输出模块和 chunk 时生成的 map 会在每个 token 的起始处包含映射段，而 `"boundary"` 会在每个单词开头，以及每个字母、数字或 `_` 以外的字符处包含映射段，例如 `"`、`[` 或 `!`。在 `renderChunk` 中，`hires: true` 还可能增大最终的 source map。
+
+MagicString 起初只有一个文本片段。编辑可以拆分片段。如果在片段内部插入空字符串，MagicString 会拆分该片段。
+
+使用 `hires: false` 时，source map 按以下规则包含映射段。换行符是 `\n`。
+
+- 对于未经编辑的片段，每一行的第一个非换行字符处都有一个映射段。即使该片段从一行中间开始，这条规则也适用。
+- 通过 `addSourcemapLocation()` 注册的索引，如果落在未经编辑的片段中的非换行字符处，就会有一个对应的映射段。
+- 替换文本的每一行开头都有一个映射段。每个映射段都指向原始源码中被替换范围的起点。
+
+插入的文本不生成映射段。
+
+当 Rolldown 合成这些 map 时，某个位置会映射到该行上位于该位置或其之前的最后一个映射段。如果该位置在所在行的首个映射段之前，就会映射到该首个映射段。如果所在行没有映射段，该位置就没有映射。
 
 如需使用其他分辨率，请在创建 MagicString 时设置 `hires` 选项。`meta.magicString` 没有可设置的选项，因为它由 Rolldown 创建；因此请根据 `code` 创建自己的实例。启用此选项后，当 `experimental.nativeMagicString` 和 source map 均开启时，Rolldown 仍会在后台线程生成 `transform` map。
 
-你也可以将自定义 map 与 MagicString 一起返回，例如 `{ code: magicString, map: magicString.generateMap({ hires: true }) }`。此时 Rolldown 会使用你提供的 map，不再自行生成；但该 map 会由你的 hook 在 JS 线程上生成。`map: null` 表示该步骤没有移动代码，因此 Rolldown 不会为其生成 map。如果该步骤移动了代码，输出 source map 就会指向错误位置。
-
-### 尚未实现
-
-以下功能计划在未来版本中实现：
-
-- `generateDecodedMap()` - 生成带解码映射的 source map
+你也可以将自定义 map 与 MagicString 一起返回，例如 `{ code: magicString, map: magicString.generateMap({ hires: 'boundary' }) }`。此时 Rolldown 会使用你提供的 map，不再自行生成；但该 map 会由你的 hook 在 JS 线程上生成。`map: null` 表示该步骤没有移动代码，因此 Rolldown 不会为其生成 map。如果该步骤移动了代码，输出 source map 就会指向错误位置。
 
 ## 真实世界性能
 

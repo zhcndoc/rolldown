@@ -82,8 +82,6 @@ console.log(import_foo.value);
 
 `__toESM` 辅助函数确保 CommonJS 导出会被正确转换为 ES 模块格式，从而可以无缝访问导出的值。
 
-## 注意事项
-
 ### ESM 输出中的 CommonJS 路径变量
 
 配置 [`platform: 'node'`](../guide/notable-features.md#platform-presets) 和 `format: 'esm'` 时，Rolldown 会使用 Node 的 [`import.meta.dirname`](https://nodejs.org/api/esm.html#importmetadirname) 和 [`import.meta.filename`](https://nodejs.org/api/esm.html#importmetafilename)，为打包后的 CommonJS 模块提供 `__dirname` 和 `__filename` 绑定。这样，当 CommonJS 依赖在 ESM 输出中使用这些变量时，就不会因 `ReferenceError` 而失败。ESM 源模块、本地声明的绑定、其他平台和其他输出格式均不受影响。
@@ -91,6 +89,12 @@ console.log(import_foo.value);
 每个生成的 CommonJS 包装器都有各自可变的绑定，符合 Node 按模块隔离的行为。这些绑定的初始值指向包含该包装器的 ESM 输出 chunk，而非原始源模块。它们可用于定位输出到 bundle 同目录的资源；但如果代码依赖相对于未打包源文件的路径，可能需要考虑新的输出位置。
 
 生成的输出要求 Node 版本支持 `import.meta.dirname` 和 `import.meta.filename`。从 Node 20.11.0 起可以使用这些属性，且它们只对本地 `file:` 模块存在。
+
+### UMD 兼容性 {#umd-compatibility}
+
+当 Rolldown 为引用了未声明的 `define` 的 CommonJS 模块生成包装器时，会在包装器中添加 `var define;`。这个局部绑定的初始值为 `undefined`，会遮蔽 RequireJS 等 AMD 加载器提供的全局 `define`。这样，打包后的 UMD 依赖就能走 CommonJS 分支并设置 `module.exports`。
+
+## 注意事项
 
 ### `require` 外部模块
 

@@ -15,6 +15,9 @@ RUN pnpm run docs:build
 
 FROM ikxin/caddy:latest
 
+# VitePress clean URLs under /reference/ can contain dots.
+RUN sed -i 's|not path \*\.html \*\.htm$|& /reference/*|' /etc/caddy/Caddyfile
+
 COPY --from=builder /app/docs/.vitepress/dist /usr/share/caddy
 
 EXPOSE 8080

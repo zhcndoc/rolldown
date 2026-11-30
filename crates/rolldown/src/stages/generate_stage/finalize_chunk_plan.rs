@@ -53,6 +53,8 @@ impl GenerateStage<'_> {
       self.finalized_module_namespace_ref_usage(chunk_graph, &order_state);
       order_analysis = self.analyze_execution_order(chunk_graph, used_symbol_refs_builder);
     }
+    let order_analysis =
+      order_analysis.or_else(|| self.plan_grouped_dynamic_imports(chunk_graph, &mut order_state));
     if let Some(analysis) = &order_analysis
       && self.apply_order_wraps(chunk_graph, analysis, used_symbol_refs_builder, &mut order_state)
     {
@@ -118,6 +120,13 @@ impl GenerateStage<'_> {
       (final_esm_init_metadata, link_state) =
         self.compute_final_chunk_links(chunk_graph, used_symbol_refs_builder.view(), &order_state);
     }
+
+    #[cfg(debug_assertions)]
+    self.debug_assert_dynamic_entry_namespaces(
+      chunk_graph,
+      used_symbol_refs_builder.view(),
+      &link_state,
+    );
 
     let rendered_chunk_count = chunk_graph
       .chunk_table

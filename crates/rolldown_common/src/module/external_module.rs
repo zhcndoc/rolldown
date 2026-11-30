@@ -29,6 +29,9 @@ pub struct ExternalModule {
   pub identifier_name: ArcStr,
   pub import_records: IndexVec<ImportRecordIdx, ResolvedImportRecord>,
   pub side_effects: DeterminedSideEffects,
+  /// What tree shaking uses when neither a hook nor `treeshake.moduleSideEffects` decides. A
+  /// `null` write to `moduleSideEffects` needs it.
+  pub side_effects_without_option: DeterminedSideEffects,
   pub need_renormalize_render_path: bool,
 }
 
@@ -40,6 +43,7 @@ impl ExternalModule {
     name: ArcStr,
     identifier_name: ArcStr,
     side_effects: DeterminedSideEffects,
+    side_effects_without_option: DeterminedSideEffects,
     namespace_ref: SymbolRef,
     need_renormalize_render_path: bool,
     attributes: ImportAttributes,
@@ -56,6 +60,7 @@ impl ExternalModule {
       identifier_name,
       import_records: IndexVec::default(),
       side_effects,
+      side_effects_without_option,
       need_renormalize_render_path,
     }
   }
@@ -83,13 +88,15 @@ impl ExternalModule {
       .to_string();
     while target.starts_with("../") {
       target = &target[3..];
-      importer = concat_string!("_/", importer);
+      // A NUL segment cannot match a real directory name.
+      importer = concat_string!("\0/", importer);
     }
     relative_path_as_js_specifier(
       target,
       Path::new(&importer)
         .parent()
-        .expect("the importer chunk preliminary filename should have a parent directory"),
+        // Output validation rejects a filename without a parent, such as an empty one.
+        .unwrap_or(Path::new("")),
     )
     .into()
   }

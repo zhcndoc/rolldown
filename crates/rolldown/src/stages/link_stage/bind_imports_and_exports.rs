@@ -3,14 +3,16 @@ use std::hash::{Hash, Hasher};
 
 use arcstr::ArcStr;
 use indexmap::IndexSet;
+use itertools::Itertools;
 use oxc_str::CompactStr;
 // TODO: The current implementation for matching imports is enough so far but incomplete. It needs to be refactored
 // if we want more enhancements related to exports.
 use rolldown_common::{
-  EcmaModuleAstUsage, ExportsKind, ImportRecordIdx, ImportRecordMeta, IndexModules,
+  EcmaModuleAstUsage, ExportsKind, ImportRecordIdx, ImportRecordMeta, IndexModules, LocalExport,
   MemberExprObjectReferencedType, MemberExprRef, MemberExprRefResolution, MemberExprWriteKind,
-  Module, ModuleIdx, ModuleType, NamespaceAlias, NormalModule, OutputFormat, ResolvedExport,
-  Specifier, StmtInfoIdx, StmtInfos, SymbolOrMemberExprRef, SymbolRef, SymbolRefDb, SymbolRefFlags,
+  Module, ModuleIdx, ModuleType, NamedImport, NamespaceAlias, NormalModule, OutputFormat,
+  ResolvedExport, Specifier, StmtInfoIdx, StmtInfos, SymbolOrMemberExprRef, SymbolRef, SymbolRefDb,
+  SymbolRefFlags,
 };
 use rolldown_error::{
   AmbiguousExternalNamespaceModule, BuildDiagnostic, Diagnostics, EventKindSwitcher,
@@ -302,6 +304,61 @@ impl LinkStage<'_> {
   /// Unlike import from normal modules, the imported variable deosn't have a place that declared the variable. So we consider `import { a } from 'external'` in `foo.js` as the declaration statement of `a`.
   #[tracing::instrument(level = "debug", skip_all)]
   pub(super) fn bind_imports_and_exports(&mut self) {
+    // These gates keep synthesized exports on the dynamic entry file. Keep dynamic exports
+    // enabled so imports retain the full interface and skip namespace extraction.
+    if matches!(self.options.format, OutputFormat::Esm)
+      && !self.options.code_splitting.is_disabled()
+      && !self.options.has_manual_code_splitting_groups()
+      && !self.options.preserve_modules
+    {
+      for (&idx, entries) in &self.entries {
+        let Some(entry) = self.module_table[idx].as_normal() else { continue };
+        let Ok((rec_idx, importee)) = entry.star_export_records().exactly_one() else { continue };
+        let Some(dependency) = self.module_table[importee].as_normal() else { continue };
+        if entry.exports_kind != ExportsKind::Esm
+          || !entry.importers_idx.is_empty()
+          || entries.iter().any(|entry| !entry.kind.is_dynamic_import())
+          || dependency.exports_kind != ExportsKind::CommonJs
+          // Other code that reaches the CommonJS module, through an entry or another importer, can
+          // change its exports after Node reads them and before the bundle does.
+          || self.entries.contains_key(&importee)
+          || dependency.importers_idx.iter().any(|&importer| importer != idx)
+        {
+          continue;
+        }
+        let names: Vec<_> = dependency
+          .cjs_literal_export_names
+          .iter()
+          .filter(|&name| name != "default" && !entry.named_exports.contains_key(name))
+          .cloned()
+          .collect();
+        if names.is_empty() {
+          continue;
+        }
+        let entry = self.module_table[idx].as_normal_mut().unwrap();
+        let record = &mut entry.import_records[rec_idx];
+        record.meta.toggle(ImportRecordMeta::IsExportStar | ImportRecordMeta::CjsStarNamedExports);
+        for name in names {
+          // Strict mode code cannot declare `eval` or `arguments`.
+          let binding_name = match name.as_str() {
+            "eval" | "arguments" => Cow::Owned(format!("_{name}")),
+            _ => legitimize_identifier_name(&name),
+          };
+          let binding = self.symbols.create_facade_root_symbol_ref(idx, &binding_name);
+          let import = NamedImport {
+            imported: Specifier::Literal(name.clone()),
+            span_imported: oxc::span::SPAN,
+            imported_as: binding,
+            record_idx: rec_idx,
+          };
+          let export =
+            LocalExport { span: oxc::span::SPAN, referenced: binding, came_from_commonjs: false };
+          entry.named_imports.insert(binding, import);
+          entry.named_exports.insert(name, export);
+        }
+      }
+    }
+
     // Initialize `resolved_exports` to prepare for matching imports with exports
     self.metas.par_iter_mut_enumerated().for_each(|(module_id, meta)| {
       let Module::Normal(module) = &self.module_table[module_id] else {
@@ -901,7 +958,6 @@ impl LinkStage<'_> {
           &self.module_table.modules,
           &self.metas,
           &mut self.star_reexport_records_by_imported_symbol,
-          &mut FxHashSet::default(),
         );
       }
     }
@@ -1135,10 +1191,11 @@ impl LinkStage<'_> {
                 // TODO: we could record if a module could potential reference a cjs symbol
                 // so that we could skip this step.
                 if cursor < member_expr_ref.prop_and_span_list.len() {
-                  let maybe_namespace = depended_refs
-                    .last()
-                    .copied()
-                    .unwrap_or(self.symbols.canonical_ref_for(member_expr_ref.object_ref));
+                  // An import bound to an ESM declaration reads that declaration, so look at the
+                  // canonical symbol.
+                  let maybe_namespace = self.symbols.canonical_ref_for(
+                    depended_refs.last().copied().unwrap_or(member_expr_ref.object_ref),
+                  );
                   let maybe_namespace_symbol = self.symbols.get(maybe_namespace);
                   let continue_resolve =
                     if let Some(ref ns) = maybe_namespace_symbol.namespace_alias {
@@ -1162,8 +1219,13 @@ impl LinkStage<'_> {
                             .get(&maybe_namespace)
                         })
                         .or_else(|| {
-                          (self.metas[maybe_namespace.owner].has_dynamic_exports)
-                            .then_some(&maybe_namespace.owner)
+                          // Only the namespace of a module with `export * from './x.cjs'` has
+                          // its CommonJS exports, not the other bindings of that module.
+                          (self.metas[maybe_namespace.owner].has_dynamic_exports
+                            && self.module_table[maybe_namespace.owner]
+                              .as_normal()
+                              .is_some_and(|m| m.namespace_object_ref == maybe_namespace))
+                          .then_some(&maybe_namespace.owner)
                         })
                         .copied()
                     })
@@ -1539,7 +1601,6 @@ impl BindImportsAndExportsContext<'_> {
           self.index_modules,
           self.metas,
           self.star_reexport_records_by_imported_symbol,
-          &mut FxHashSet::default(),
         );
       }
       let is_external = matches!(self.index_modules[resolved_module_idx], Module::External(_));
@@ -1572,7 +1633,6 @@ impl BindImportsAndExportsContext<'_> {
       }
       matching_ctx.tracker_stack.clear();
       let ret = self.match_import_with_export(
-        self.index_modules,
         &mut matching_ctx,
         ImportTracker {
           importer: module_idx,
@@ -1866,13 +1926,12 @@ impl BindImportsAndExportsContext<'_> {
   /// Match one `export *` candidate for the name `tracker` is looking up.
   fn match_star_branch(
     &mut self,
-    index_modules: &IndexModules,
     ctx: &MatchingContext,
     tracker: &ImportTracker,
     reexports: &[SymbolRef],
     ambiguous_ref: SymbolRef,
   ) -> (MatchImportKind, StarBranchPromotion) {
-    let ambiguous_ref_owner = index_modules[ambiguous_ref.owner].as_normal().unwrap();
+    let ambiguous_ref_owner = self.index_modules[ambiguous_ref.owner].as_normal().unwrap();
     let mut reexports_prefix = reexports.to_vec();
     let result = match ambiguous_ref_owner.named_imports.get(&ambiguous_ref) {
       Some(another_named_import) => {
@@ -1881,7 +1940,6 @@ impl BindImportsAndExportsContext<'_> {
           Some(resolved_module_idx) => {
             reexports_prefix.push(another_named_import.imported_as);
             self.match_import_with_export(
-              index_modules,
               &mut MatchingContext { tracker_stack: ctx.tracker_stack.clone() },
               ImportTracker {
                 importer: ambiguous_ref_owner.idx,
@@ -1913,14 +1971,13 @@ impl BindImportsAndExportsContext<'_> {
 
   fn match_import_with_export(
     &mut self,
-    index_modules: &IndexModules,
     ctx: &mut MatchingContext,
     mut tracker: ImportTracker,
   ) -> MatchImportKind {
     let tracking_span = tracing::trace_span!(
       "TRACKING_MATCH_IMPORT",
-      importer = index_modules[tracker.importer].stable_id().as_str(),
-      importee = index_modules[tracker.importee].stable_id().as_str(),
+      importer = self.index_modules[tracker.importer].stable_id().as_str(),
+      importee = self.index_modules[tracker.importee].stable_id().as_str(),
       imported_specifier = tracker.imported.to_string()
     );
     let _enter = tracking_span.enter();
@@ -1991,14 +2048,13 @@ impl BindImportsAndExportsContext<'_> {
         }
         ImportStatus::Found { symbol, potentially_ambiguous_export_star_refs } => {
           for ambiguous_ref in &potentially_ambiguous_export_star_refs {
-            let branch =
-              self.match_star_branch(index_modules, ctx, &tracker, &reexports, *ambiguous_ref);
+            let branch = self.match_star_branch(ctx, &tracker, &reexports, *ambiguous_ref);
             ambiguous_results.push(branch);
           }
 
           // If this is a re-export of another import, continue for another
           // iteration of the loop to resolve that import as well
-          let owner = &index_modules[symbol.owner];
+          let owner = &self.index_modules[symbol.owner];
           if let Some(another_named_import) = owner.as_normal().unwrap().named_imports.get(&symbol)
           {
             let rec = &owner.as_normal().unwrap().import_records[another_named_import.record_idx];
@@ -2186,10 +2242,10 @@ pub(super) fn record_star_reexport_path(
   modules: &IndexModules,
   metas: &LinkingMetadataVec,
   records_by_imported_symbol: &mut FxHashMap<SymbolRef, Vec<Vec<(ModuleIdx, ImportRecordIdx)>>>,
-  visited: &mut FxHashSet<(ModuleIdx, CompactStr)>,
 ) {
   let mut path = vec![];
-  collect_star_reexport_path(module_idx, export_name, modules, metas, &mut path, visited);
+  let mut visited = FxHashSet::default();
+  collect_star_reexport_path(module_idx, export_name, modules, metas, &mut path, &mut visited);
   if path.is_empty() {
     return;
   }

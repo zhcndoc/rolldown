@@ -25,7 +25,7 @@ perf-kit 为代理提供固定基线、渲染结果检查，以及所有待处�
 - 测量页面时：机器上需要安装 Chrome 或 Edge。可通过 `CHROME_PATH` 指定浏览器。
 - 测量 Worker 时：应用需要将 `@cloudflare/vite-plugin` 和 `wrangler` 作为开发依赖。覆盖率功能需要 Wrangler 4.108.0 或更高版本。
 
-perf-kit 没有依赖项，因此无需安装即可运行：
+无需将 perf-kit 添加为项目依赖即可运行：
 
 ::: code-group
 
@@ -491,4 +491,3 @@ make each import dynamic (import()) -> frees 273.6KB / 4 module(s) from the init
 - 延后加载会移动工作，不会删除工作。首次请求或交互需要该模块时，仍需承担加载开销。
 - 渲染结果检查会查看服务器发送的页面，不会进行交互。它无法比较点击、登录或实时数据背后的状态，因此要确保应用自身的测试通过。
 - perf-kit 不会收集真实用户数据。现场模式只测量一个账户、一种网络和一台机器。
-- 目前，`--ready exit` 和以 `^` 开头的 `stdout:` 模式在 inspector 下会超时。

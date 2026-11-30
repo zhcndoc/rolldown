@@ -1,6 +1,8 @@
 # 源代码转换
 
-如果插件转换了源代码，它应该自动生成 sourcemap，除非有特定的 `sourceMap: false` 选项。Rolldown 只关心 `mappings` 属性（其他部分都会自动处理）。[magic-string](https://github.com/Rich-Harris/magic-string) 为诸如添加或删除代码片段之类的基础转换提供了一种简单的方法来生成这样的映射。
+如果插件转换了源代码，它应该自动生成 sourcemap，除非有特定的 `sourceMap: false` 选项。对于只有一个来源的 sourcemap，Rolldown 只需要 `mappings` 属性，因为这个来源就是模块本身。Rolldown 会用模块 ID 为它命名，并在 `sourcesContent` 缺失或为空时填入钩子收到的代码。[magic-string](https://github.com/Rich-Harris/magic-string) 为诸如添加或删除代码片段之类的基础转换提供了一种简单的方法来生成这样的映射。
+
+包含多个来源的 sourcemap 会保留自身的 `sources` 和 `sourcesContent`，包括 `''` 和 `null` 条目。Rolldown 只为指向该模块的来源填补缺失、为 `null` 或为空的内容。来源等于模块 ID，或其绝对路径与模块 ID 归一化后相等时，就会被视为指向该模块。相对路径则需要以模块所在目录和 `sourceRoot` 为基准解析，得到归一化后的模块 ID。
 
 如果生成 sourcemap 没有意义，请返回一个空的 sourcemap：
 

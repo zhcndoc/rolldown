@@ -5,13 +5,7 @@ import {
   BindingPropertyReadSideEffects,
   BindingPropertyWriteSideEffects,
 } from '../binding.cjs';
-import type {
-  BindingDeferSyncScanData,
-  BindingExperimentalOptions,
-  BindingInjectImportNamed,
-  BindingInjectImportNamespace,
-  BindingInputOptions,
-} from '../binding.cjs';
+import type { BindingExperimentalOptions, BindingInputOptions } from '../binding.cjs';
 import { bindingifyManifestPlugin, BuiltinPlugin } from '../builtin-plugin/utils';
 import { bindingifyBuiltInPlugin } from '../builtin-plugin/utils';
 import type { LogHandler } from '../log/log-handler';
@@ -21,13 +15,10 @@ import type { OutputOptions } from '../options/output-options';
 import type { Plugin, RolldownPlugin } from '../plugin';
 import { bindingifyPlugin } from '../plugin/bindingify-plugin';
 import type { PluginContextData } from '../plugin/plugin-context-data';
+import { bindingifyInject } from './bindingify-inject';
 import { arraify } from './misc';
 import { normalizedStringOrRegex } from './normalize-string-or-regex';
-import {
-  type NormalizedTransformOptions,
-  normalizeTransformOptions,
-} from './normalize-transform-options';
-import { getParallelPluginInfo } from './parallel-plugin';
+import { normalizeTransformOptions } from './normalize-transform-options';
 import { getDefaultDevRuntime } from './default-dev-runtime';
 import {
   INPUT_OPTIONS_OWNER,
@@ -49,9 +40,6 @@ export function bindingifyInputOptions(
   timings: PluginTimingsRecorder | undefined,
 ): BindingInputOptions {
   const plugins = rawPlugins.map((plugin) => {
-    if (getParallelPluginInfo(plugin)) {
-      return undefined;
-    }
     if (plugin instanceof BuiltinPlugin) {
       switch (plugin.name) {
         case 'builtin:vite-manifest':
@@ -75,6 +63,9 @@ export function bindingifyInputOptions(
 
   // Normalize transform options to extract define, inject, and oxc transform options
   const normalizedTransform = normalizeTransformOptions(inputOptions);
+  const treeshake = bindingifyTreeshakeOptions(inputOptions.treeshake, timings);
+  pluginContextData.moduleSideEffectsOption =
+    typeof treeshake?.moduleSideEffects === 'function' ? treeshake.moduleSideEffects : undefined;
 
   return {
     input: bindingifyInput(inputOptions.input),
@@ -89,7 +80,7 @@ export function bindingifyInputOptions(
     // After normalized, `false` will be converted to `undefined`, otherwise, default value will be assigned
     // Because it is hard to represent Enum in napi, ref: https://github.com/napi-rs/napi-rs/issues/507
     // So we use `undefined | NormalizedTreeshakingOptions` (or Option<NormalizedTreeshakingOptions> in Rust side), to represent `false | NormalizedTreeshakingOptions`
-    treeshake: bindingifyTreeshakeOptions(inputOptions.treeshake, timings),
+    treeshake,
     moduleTypes: inputOptions.moduleTypes,
     define: normalizedTransform.define,
     inject: bindingifyInject(normalizedTransform.inject),
@@ -103,23 +94,13 @@ export function bindingifyInputOptions(
     // Pulled by the core while the build closes, so what it returns includes `closeBundle`.
     // Only registered when measuring; its absence is how Rust knows to stay quiet.
     pluginTimings: timings ? () => summarizePluginTimings(inputOptions) : undefined,
-    deferSyncScanData: () => {
-      let ret: BindingDeferSyncScanData[] = [];
-      pluginContextData.moduleOptionMap.forEach((value, key) => {
-        if (value.invalidate) {
-          ret.push({
-            id: key,
-            sideEffects: value.moduleSideEffects ?? undefined,
-          });
-        }
-      });
-      return ret;
-    },
     makeAbsoluteExternalsRelative: bindingifyMakeAbsoluteExternalsRelative(
       inputOptions.makeAbsoluteExternalsRelative,
     ),
     devtools: inputOptions.devtools,
     invalidateJsSideCache: pluginContextData.clear.bind(pluginContextData),
+    resetJsModuleOptions: pluginContextData.resetModuleOptions.bind(pluginContextData),
+    createJsModuleOptions: pluginContextData.createModuleOptions.bind(pluginContextData),
     preserveEntrySignatures: bindingifyPreserveEntrySignatures(
       inputOptions.preserveEntrySignatures,
     ),
@@ -132,15 +113,12 @@ export function bindingifyInputOptions(
 function bindingifyDevMode(devMode?: DevModeOptions): BindingExperimentalOptions['devMode'] {
   if (devMode) {
     if (typeof devMode === 'boolean') {
-      return devMode
-        ? { implement: getDefaultDevRuntime(), skipCommonRuntimeInjection: true }
-        : undefined;
+      return devMode ? { implement: getDefaultDevRuntime() } : undefined;
     }
-    const usesDefaultRuntime = devMode.implement == null;
+    const { host, port, ...rest } = devMode;
     return {
-      ...devMode,
-      implement: devMode.implement ?? getDefaultDevRuntime(devMode.host, devMode.port),
-      skipCommonRuntimeInjection: usesDefaultRuntime ? true : devMode.skipCommonRuntimeInjection,
+      ...rest,
+      implement: rest.implement ?? getDefaultDevRuntime(host, port),
     };
   }
 }
@@ -193,13 +171,17 @@ function bindingifyExperimental(
         throw new Error(`Unexpected chunkModulesOrder: ${experimental.chunkModulesOrder}`);
     }
   }
+  const chunkImportMap = experimental?.chunkImportMap;
   return {
     viteMode: experimental?.viteMode,
     resolveNewUrlToAsset: experimental?.resolveNewUrlToAsset,
     devMode: bindingifyDevMode(experimental?.devMode),
     attachDebugInfo: bindingifyAttachDebugInfo(experimental?.attachDebugInfo),
     chunkModulesOrder,
-    chunkImportMap: experimental?.chunkImportMap,
+    chunkImportMap:
+      typeof chunkImportMap === 'object'
+        ? { ...chunkImportMap, include: normalizedStringOrRegex(chunkImportMap.include) }
+        : chunkImportMap,
     onDemandWrapping: experimental?.onDemandWrapping,
     incrementalBuild: experimental?.incrementalBuild,
     nativeMagicString: experimental?.nativeMagicString,
@@ -234,51 +216,6 @@ function bindingifyResolve(resolve: InputOptions['resolve']): BindingInputOption
     return {
       yarnPnp,
     };
-  }
-}
-
-function bindingifyInject(
-  inject: NormalizedTransformOptions['inject'],
-): BindingInputOptions['inject'] {
-  if (inject) {
-    return Object.entries(inject).map(
-      ([alias, item]): BindingInjectImportNamed | BindingInjectImportNamespace => {
-        if (Array.isArray(item)) {
-          // import * as fs from 'node:fs'
-          // fs: ['node:fs', '*' ],
-          if (item[1] === '*') {
-            return {
-              tagNamespace: true,
-              alias,
-              from: item[0],
-            };
-          }
-
-          // import { Promise } from 'es6-promise'
-          // Promise: [ 'es6-promise', 'Promise' ],
-
-          // import { Promise as P } from 'es6-promise'
-          // P: [ 'es6-promise', 'Promise' ],
-          return {
-            tagNamed: true,
-            alias,
-            from: item[0],
-            imported: item[1],
-          };
-        } else {
-          // import $ from 'jquery'
-          // $: 'jquery',
-
-          // 'Object.assign': path.resolve( 'src/helpers/object-assign.js' ),
-          return {
-            tagNamed: true,
-            imported: 'default',
-            alias,
-            from: item,
-          };
-        }
-      },
-    );
   }
 }
 
@@ -376,7 +313,8 @@ function bindingifyTreeshakeOptions(
       { external: false, sideEffects: true },
     ];
   } else {
-    // The function form runs once per module.
+    // The function form runs only when the value is needed, once per module task. See
+    // internal-docs/cache/implementation.md.
     normalizedConfig.moduleSideEffects = measureIfFunction(
       timings,
       INPUT_OPTIONS_OWNER,

@@ -56,6 +56,18 @@ ROLLDOWN_WORKER_THREADS=2 RAYON_NUM_THREADS=2 npm run build
 
 如有可能，优先在构建器的原生架构上运行构建。降低并发后构建成功本身不能确定卡顿原因；报告问题时请提供确切的依赖版本、容器镜像、模拟器版本、CPU 限制和复现方式。
 
+#### 构建后的内存 {#memory-after-a-build}
+
+Rolldown 空闲时会将不再使用的内存归还给操作系统。这会在上一次构建结束或最后一份输出被取走 0.5 秒后发生，构建进行期间不会开始回收。下次构建会重新向操作系统申请这些内存，因此会消耗一些 CPU 时间。
+
+`ROLLDOWN_MEMORY_RECLAIM_DELAY` 可调整这一行为。数值以毫秒为单位指定空闲时间，默认为 500。设为 `off` 可关闭回收。
+
+```sh
+ROLLDOWN_MEMORY_RECLAIM_DELAY=off npm run build
+```
+
+请在启动进程前设置。此变量仅在 Linux、macOS、Windows、FreeBSD 和 Android 上生效。
+
 ### 插件
 
 插件扩展了 Rolldown 的功能，也可能带来性能开销。要查看 `resolveId`、`load`、`transform` 和 `renderChunk` 的插件耗时，请启用[构建报告](/in-depth/build-report)并查看其中的 `timing.md`。

@@ -12,7 +12,7 @@ Rolldown 有几种不同的缓存机制。架构上最核心的是 **`ScanStageC
 
 ## 构建失败时的缓存完整性
 
-一次构建会通过若干非原子的“撕裂 → 修复”步骤修改 `ScanStageCache`；在撕裂与修复之间若过早 `?` 返回，可能会让缓存对下一次构建而言处于损坏状态。该不变量、三个被撕裂的窗口（所有权 / 作用域 / defer-sync），以及“无条件修复”规则，都记录在 [bundler-data-lifecycle.md](../bundler-data-lifecycle/implementation.md)（“构建失败时的缓存完整性”）中。三个修复位置——`with_cached_bundle`、`bundle_up` 中 `merge_immutable_fields_for_cache` 的顺序，以及 `update_defer_sync_data`——都引用了该小节。
+一次构建会通过若干非原子的“撕裂 → 修复”步骤修改 `ScanStageCache`；在撕裂与修复之间若过早 `?` 返回，可能会让缓存对下一次构建而言处于损坏状态。该不变量、三个被撕裂的窗口（所有权 / 作用域 / 副作用写入），以及“无条件修复”规则，都记录在 [bundler-data-lifecycle.md](../bundler-data-lifecycle/implementation.md)（“构建失败时的缓存完整性”）中。三个修复位置——`with_cached_bundle`、`bundle_up` 中 `merge_immutable_fields_for_cache` 的顺序，以及 `apply_module_side_effects_overrides`——都引用了该小节。
 
 ## 未解决的问题
 

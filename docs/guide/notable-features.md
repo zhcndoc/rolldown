@@ -62,6 +62,7 @@ Rolldown 默认支持混合的 ESM / CJS 模块图，无需 `@rollup/plugin-comm
 ## Inject
 
 - 可通过 [`transform.inject`](/reference/InputOptions.transform#inject) 选项配置。
+- 如果只想在部分模块中注入，请使用内置的 [`injectPlugin`](/builtin-plugins/inject) 并设置 `include`/`exclude`。
 
 此功能提供了一种用从模块导出的特定值来模拟全局变量的方法。该功能等同于 [`@rollup/plugin-inject`](https://github.com/rollup/plugins/tree/master/packages/inject)，在概念上类似于 [esbuild 的 `inject` 选项](https://esbuild.github.io/api/#inject)。
 
