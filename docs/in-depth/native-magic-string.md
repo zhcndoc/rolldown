@@ -2,7 +2,7 @@
 
 ## 概览
 
-`experimental.nativeMagicString` 是一项优化功能，它使用原生 Rust 版本替换基于 JavaScript 的 MagicString 实现，从而支持在后台线程中生成 source map，以提升性能。
+原生 MagicString 是一项优化功能，它用原生 Rust 版本替换基于 JavaScript 的 MagicString 实现，允许在后台线程中生成 source map，从而提升性能。
 
 ## 什么是 MagicString？
 
@@ -35,7 +35,7 @@ Rolldown 的原生 MagicString 实现用 Rust 重写了核心功能，带来了�
 
 ## 工作原理
 
-当启用 `experimental.nativeMagicString` 时，Rolldown 会修改转换流水线。下图展示了架构上的差异：
+下图展示了架构差异：
 
 :::info
 某些技术细节为了便于说明而进行了简化。原生 MagicString 实现会在 transform hooks 的 `meta` 参数中提供一个 `magicString` 对象，插件可以像使用 JavaScript 版本一样使用它。
@@ -124,7 +124,7 @@ MagicString 起初只有一个文本片段。编辑可以拆分片段。如果�
 
 当 Rolldown 合成这些 map 时，某个位置会映射到该行上位于该位置或其之前的最后一个映射段。如果该位置在所在行的首个映射段之前，就会映射到该首个映射段。如果所在行没有映射段，该位置就没有映射。
 
-如需使用其他分辨率，请在创建 MagicString 时设置 `hires` 选项。`meta.magicString` 没有可设置的选项，因为它由 Rolldown 创建；因此请根据 `code` 创建自己的实例。启用此选项后，当 `experimental.nativeMagicString` 和 source map 均开启时，Rolldown 仍会在后台线程生成 `transform` map。
+要使用不同的精度，请在创建 MagicString 时设置 `hires` 选项。`meta.magicString` 由 Rolldown 创建，没有可配置的选项，因此请使用 `code` 自行创建实例。设置该选项后，只要开启了 source map，Rolldown 仍会在后台线程生成 `transform` map。
 
 你也可以将自定义 map 与 MagicString 一起返回，例如 `{ code: magicString, map: magicString.generateMap({ hires: 'boundary' }) }`。此时 Rolldown 会使用你提供的 map，不再自行生成；但该 map 会由你的 hook 在 JS 线程上生成。`map: null` 表示该步骤没有移动代码，因此 Rolldown 不会为其生成 map。如果该步骤移动了代码，输出 source map 就会指向错误位置。
 
@@ -158,9 +158,6 @@ MagicString 起初只有一个文本片段。编辑可以拆分片段。如果�
 import { defineConfig } from 'rolldown';
 
 export default defineConfig({
-  experimental: {
-    nativeMagicString: true,
-  },
   output: {
     sourcemap: true,
   },
@@ -169,18 +166,18 @@ export default defineConfig({
       name: 'transform-example',
       transform(code, id, meta) {
         if (!meta?.magicString) {
-          // nativeMagicString 不可用时的回退方案
+          // Fallback when nativeMagicString is not available
           return null;
         }
 
         const { magicString } = meta;
 
-        // 示例转换：添加调试注释
+        // Example transformation: Add debug comments
         if (code.includes('console.log')) {
           magicString.replace(/console\.log\(/g, 'console.log("[DEBUG]", ');
         }
 
-        // 示例：添加文件头
+        // Example: Add file header
         magicString.prepend(`// Transformed from: ${id}\n`);
 
         return {
@@ -271,11 +268,8 @@ function createTransform() {
 
 ```javascript [rolldown.config.js]
 export default {
-  experimental: {
-    nativeMagicString: true,
-  },
   output: {
-    sourcemap: true, // source map 生成所必需
+    sourcemap: true, // Required for source map generation
   },
 };
 ```
@@ -318,6 +312,6 @@ transform(code, id, meta) {
 
 ## 结论
 
-`experimental.nativeMagicString` 通过利用 Rust 在代码转换任务中的高效性，为 Rolldown 带来了显著的性能优化。虽然它需要在兼容性方面做一些考虑，但其性能优势使其成为大规模项目和性能关键型构建流程的一个有吸引力的选择。
+原生 MagicString 利用 Rust 的高效性能处理代码转换任务，为 Rolldown 带来了显著的性能优化。尽管需要考虑一些兼容性问题，但对于大型项目和对性能要求较高的构建流程，其性能优势使它成为颇具吸引力的选择。
 
 作为一个实验性功能，建议在开发环境中进行充分测试后，再在生产工作流中采用。Rolldown 团队正在积极推进这一功能，社区反馈对其持续发展具有重要价值。

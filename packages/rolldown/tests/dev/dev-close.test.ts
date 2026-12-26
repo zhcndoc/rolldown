@@ -202,11 +202,10 @@ test(
   },
 );
 
-// The dev engine keeps its plugin driver after its close, so a kept plugin context can still reach
-// an option function. After `bundle.close()`, the same call fails earlier, because that close drops
-// the plugin driver.
+// Like `bundle.close()`, the close drops the plugin driver, so a kept plugin context fails before it
+// reaches an option function.
 test(
-  'a kept plugin context gets a clear error when an option function runs after close',
+  'a kept plugin context gets an error after close',
   { timeout: TEST_TIMEOUT },
   async ({ onTestFinished }) => {
     const { input, outDir } = createInput('dev-close-kept-context', onTestFinished);
@@ -238,10 +237,7 @@ test(
 
     const error = await context!.resolve('ext').catch((error: unknown) => error);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('Errored while resolving "ext" in `this.resolve`.');
-    expect(((error as Error).cause as Error).message).toContain(
-      'external option: A JS function of the bundler options was called after the bundle closed.',
-    );
+    expect((error as Error).message).toContain('Plugin driver is already dropped.');
   },
 );
 
@@ -274,5 +270,52 @@ test(
     await withTimeout(engine.close(), 'The close');
 
     await expect(withTimeout(load(), 'The load')).resolves.toBeNull();
+  },
+);
+
+test(
+  'closeBundle runs once when the initial build fails',
+  { timeout: TEST_TIMEOUT },
+  async ({ onTestFinished }) => {
+    const { input, outDir } = createInput('dev-close-failed-build', onTestFinished);
+    let closeBundleCalls = 0;
+    const engine = await dev(
+      {
+        input,
+        experimental: { devMode: true },
+        plugins: [
+          {
+            name: 'force-failure',
+            load() {
+              throw new Error('test error');
+            },
+            closeBundle() {
+              closeBundleCalls++;
+            },
+          },
+        ],
+      },
+      { dir: outDir },
+      {},
+    );
+    engine.run().catch(() => {});
+    await engine.ensureCurrentBuildFinish();
+    expect(closeBundleCalls).toBe(1);
+
+    await engine.close();
+    expect(closeBundleCalls).toBe(1);
+  },
+);
+
+test(
+  'triggerFullBuild after close throws instead of aborting the process',
+  { timeout: TEST_TIMEOUT },
+  async ({ onTestFinished }) => {
+    const { input, outDir } = createInput('dev-close-trigger', onTestFinished);
+    const engine = await dev({ input, experimental: { devMode: true } }, { dir: outDir }, {});
+    await engine.run();
+    await engine.close();
+
+    expect(() => engine.triggerFullBuild()).toThrow('Failed to trigger full build');
   },
 );

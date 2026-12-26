@@ -28,6 +28,18 @@ The `transform` hook runs in three steps. It copies each `import.meta.glob` call
 (`collect_glob_call`), awaits the resolve of the globs that need it, like `$lib/*.js`
 (`resolve_globs`), and then walks the filesystem for each call (`GlobImportVisit::transform`).
 
+`collect_glob_call` validates each call like vite's `parseImportGlob` / `parseGlobOptions`:
+1-2 arguments, literal glob strings, a literal options object with known options of
+the right types, `base` starting with `/`, `./` or `../`, and the `as` / `query` / `import`
+combinations. A failed check is a transform error that points at the wrong argument or option, not a
+silent skip.
+`as` is deprecated but still converted to `query` (with a warning, like vite); `with` and `phase`
+stay rolldown extensions vite's JS plugin does not know, and `with` takes only string values.
+An object `query` becomes the same string as in vite, so `{ raw: '' }` is `?raw` and the values are
+URL-encoded.
+`StaticValue` reads the literal values. Where these checks depart from vite, and why, is in
+[design.md](./design.md#argument-validation).
+
 `eval_glob_expr` turns every glob of a call into a `PathWithGlob`, a `(path, glob)` pair. `path` is
 the literal part, up to the last `/` before the first glob syntax. `glob` is the rest, so `path` and
 `glob` joined give the absolute glob again. The `/` between them goes with `glob` (`/p` and
@@ -109,8 +121,8 @@ hook turned on:
    hook are exempt from the unchanged-output suppression.
 4. `main.js` is fetched again. `transform` walks `pages/`, emits the object with `./pages/c.js` in
    it, and replaces the matchers.
-5. The partial scan pulls `pages/c.js` into the graph, and the patch ships. `main.js` accepts
-   itself, so the client runs it again in place.
+5. The partial scan pulls `pages/c.js` into the graph, and the push lists `main.js`. `main.js`
+   accepts itself, so the client pulls a patch for `main.js` and runs it again in place.
 
 Deleting a file goes the same way, except that the default set of step 2 holds the deleted module
 itself, and the engine starts the update from its importers.

@@ -7,7 +7,7 @@
 
 ## Rolldown 如何处理 TLA
 
-目前，rolldown 支持 TLA 的原则是：我们会在打包后让它可用，但不会 100% 保留与原始代码完全一致的语义。
+目前，Rolldown 支持 TLA 的原则是：让代码在打包后能够正常运行，但不保证完全保留原始代码的语义。有一种例外情况，即[手动代码分割分组内的顶层 `await import()`](./manual-code-splitting.md#why-does-a-top-level-await-import-inside-a-group-never-finish)，此时若不启用 `strictExecutionOrder: true`，两个 chunk 可能会彼此等待。
 
 当前规则是：
 

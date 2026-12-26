@@ -203,6 +203,7 @@ export default {
 ```
 
 使用上面的 codeSplitting 选项后，输出将如下所示：
+
 :::code-group
 
 ```js [output-hash0.js]
@@ -234,11 +235,12 @@ export { ... };
 ```
 
 :::
+
 现在，这些库被拆分为多个独立的 chunk，浏览器可以并行下载它们。这可以显著提升应用的加载性能，尤其是在这些库体积较大的情况下。
 
 ## 限制
 
-### 为什么总会有一个 `runtime.js` chunk？
+### 为什么会有一个 `runtime.js` chunk？ {#why-is-there-a-runtime-js-chunk}
 
 ```dot
 digraph {
@@ -291,9 +293,9 @@ digraph {
 }
 ```
 
-简而言之：如果你使用了带有 groups 的手动代码拆分，rolldown 会强制生成一个 `runtime.js` chunk，以确保运行时代码总是在任何其他 chunk 之前执行。
+简而言之：当 Rolldown 无法安全地将运行时代码放入其他 chunk 时，就会将其放在一个 `runtime.js` chunk 中。
 
-`runtime.js` chunk 是一个特殊的 chunk，它**只**包含加载和执行应用所需的运行时代码。它由打包器强制生成，以确保运行时代码总是在任何其他 chunk 之前执行。
+`runtime.js` 是一个特殊的 chunk，**只**包含加载和执行应用所需的运行时代码。如果安全，Rolldown 会将这部分代码放入其他 chunk，输出中也就不会有 `runtime.js`。
 
 由于手动代码拆分允许你在 chunk 之间移动模块，因此很容易在输出代码中创建循环导入。这可能导致运行时代码在其他 chunk 之前没有执行，从而在应用中引发错误。
 
@@ -314,8 +316,8 @@ var init_first = __esm({
 export { first_exports, init_first, value$1 as value };
 
 // main.js
-import { first_exports, init_first } from './first.js';
 import { __esm, init_second, second_exports } from './second.js';
+import { first_exports, init_first } from './first.js';
 
 var init_main = __esm({
   'main.js'() {
@@ -345,11 +347,13 @@ var init_second = __esm({
 export { __esm, __export, init_second, second_exports, value$1 };
 ```
 
-当我们运行 `node ./main.js` 时，模块的遍历顺序将是 `main.js` -> `first.js` -> `second.js`。模块的执行顺序将是 `second.js` -> `first.js` -> `main.js`。
+运行 `node ./main.js` 时，模块的遍历顺序为 `main.js` -> `second.js` -> `first.js`。模块的执行顺序为 `first.js` -> `second.js` -> `main.js`。
 
-`second.js` 会尝试在 `__esm` 函数初始化之前调用它。这将导致一个运行时错误，即试图将 `undefined` 当作函数调用。
+`first.js` 尝试在 `second.js` 定义 `__export` 之前调用它。这会导致运行时错误，因为它试图将 `undefined` 作为函数调用。
 
-通过强制生成 `runtime.js`，打包器可以确保任何依赖运行时代码的 chunk 都会先加载 `runtime.js`，然后再执行自身。这保证了运行时代码总是在任何其他 chunk 之前执行，从而避免循环导入问题。
+有了 `runtime.js`，每个使用运行时代码的 chunk 都会在运行前加载 `runtime.js`。
+
+这只涵盖自身使用运行时代码的 chunk。当两个 chunk 相互导入时，其中一个会先运行。如果它调用了另一个 chunk 中的函数，而该函数使用了运行时代码，此时运行时代码可能尚未执行。这会导致类似 `__require is not a function` 的错误。未启用 `strictExecutionOrder` 时，Rolldown 不保证相互导入的 chunk 之间的执行顺序。如果你的 chunk 相互导入，请启用 [`strictExecutionOrder`](/reference/OutputOptions.strictExecutionOrder)。
 
 ### 为什么 group 包含了不满足约束的模块？
 
@@ -405,9 +409,9 @@ export const value = 'a' + value;
 
 :::warning 注意事项
 
-当 `includeDependenciesRecursively: false` 时，group 所依赖的模块可能会留在入口 chunks 中。从入口 chunk 导出非入口模块是无效的。为避免这一点，如果你没有显式设置，Rolldown 会隐式将 `preserveEntrySignatures` 设为 `'allow-extension'`。
+设置 `includeDependenciesRecursively: false` 时，分组的依赖可以留在入口 chunk 中。如果省略 [`preserveEntrySignatures`](/reference/InputOptions.preserveEntrySignatures)，Rolldown 会发出警告并使用 `'allow-extension'`。
 
-- [`InputOptions.preserveEntrySignatures: false | 'allow-extension'`](/reference/InputOptions.preserveEntrySignatures)
+非递归分组支持 `preserveEntrySignatures: false` 和 `'allow-extension'`。要使用 `'strict'`，请启用 [`strictExecutionOrder`](/reference/OutputOptions.strictExecutionOrder)。Rolldown 不允许对非递归分组使用 `'exports-only'`。
 
 `includeDependenciesRecursively: false` 会增加生成无效输出代码的概率。如果你遇到由执行顺序或循环依赖引起的问题，可以考虑启用：
 
@@ -421,3 +425,41 @@ export const value = 'a' + value;
 
 - 如果单个模块本身就大于 `maxSize`，那么生成的 chunk 也会超过这个限制。Rolldown 目前不支持将单个模块拆分到多个 chunk 中。
 - Rolldown 会优先考虑 `minSize` 配置。如果拆分一个大的 chunk 会导致新生成的 chunk 小于 `minSize` 阈值，Rolldown 会保持原 chunk 不拆分，以避免生成过小的文件。
+
+### 为什么分组中的顶层 `await import()` 一直无法完成？ {#why-does-a-top-level-await-import-inside-a-group-never-finish}
+
+当分组包含使用顶层 `await import()` 的模块时，可能出现循环等待。如果动态导入的模块位于分组之外，却又需要使用分组 chunk 中的代码，就会发生这种情况。两个 chunk 彼此等待，程序永远无法完成。
+
+例如：
+
+```js
+// main.js
+import { dep } from './dep.js';
+const { lazy } = await import('./lazy.js');
+console.log('main', dep.name, lazy);
+
+// dep.js
+export const dep = { name: 'dep' };
+
+// lazy.js
+import { dep } from './dep.js';
+export const lazy = 'lazy:' + dep.name;
+```
+
+使用以下分组配置：
+
+```js [rolldown.config.js]
+export default {
+  input: 'main.js',
+  output: {
+    format: 'esm',
+    codeSplitting: {
+      groups: [{ name: 'app', test: /main\.js|dep\.js/ }],
+    },
+  },
+};
+```
+
+Rolldown 将 `main.js` 和 `dep.js` 放入 `app` chunk，而 `lazy.js` 保留在自己的 chunk 中。由于 `lazy.js` 需要 `dep`，其所在 chunk 会静态导入 `app` chunk。运行时，`app` chunk 暂停在其顶层 `await import()` 处。同时，`lazy` chunk 等待 `app` chunk 完成求值。两个 chunk 都无法完成。在 Node.js 中，进程会以状态码 13 退出并打印 `Detected unsettled top-level await`。
+
+设置 [`strictExecutionOrder: true`](/reference/OutputOptions.strictExecutionOrder) 可解决这一问题。使用 `strictExecutionOrder: true` 时，分组 chunk 会在动态导入运行之前完成求值，因此两个 chunk 都能完成执行。

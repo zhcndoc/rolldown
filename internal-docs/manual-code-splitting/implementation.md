@@ -51,6 +51,8 @@ Step 3: Each subgroup → chunk
 
 Entry A loads all three vendor chunks. Entry B loads the first two. Entry C loads only the first. Each entry only downloads what it actually needs.
 
+A `/` in an entry name becomes `_` in the chunk name, so entries `pages/a` and `pages/b` give `vendor~pages_a~pages_b.js` and not a file in nested directories. A `/` in the group name stays.
+
 #### Why flat-then-split matters
 
 The split must happen **after** collecting all modules into a flat group. If subgroups are created during the build phase (per module's own bits), `includeDependenciesRecursively` adds shared dependencies to each subgroup independently:
@@ -82,6 +84,8 @@ GOOD: flat group first, split after
 Inflated sizes break `entriesAwareMergeThreshold` — subgroups that should merge (because they're actually small) appear too large.
 
 #### `entriesAwareMergeThreshold`
+
+For groups containing deferred modules, the splitter checks the load dependencies between the merged subgroups. If they form a cycle, it keeps the original entry sets. Otherwise an entry can load one of its own importers, which reads an uninitialized binding even when the runtime helpers are in a separate chunk.
 
 Splitting by bitset can produce many tiny subgroups. `entriesAwareMergeThreshold` merges subgroups below a size threshold into their nearest neighbor (by bitset similarity):
 

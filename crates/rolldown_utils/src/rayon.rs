@@ -84,19 +84,37 @@ mod wasm_shims {
       self.into_par_iter()
     }
   }
+
+  pub trait ParallelSlice<T: Sync> {
+    fn par_chunks(&self, chunk_size: usize) -> std::slice::Chunks<'_, T>;
+  }
+
+  impl<T: Sync> ParallelSlice<T> for [T] {
+    fn par_chunks(&self, chunk_size: usize) -> std::slice::Chunks<'_, T> {
+      self.chunks(chunk_size)
+    }
+  }
+
+  pub fn current_num_threads() -> usize {
+    1
+  }
 }
 
 #[cfg(target_family = "wasm")]
 pub use wasm_shims::{
   IntoParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, IteratorExt,
-  ParallelBridge, ParallelIterator,
+  ParallelBridge, ParallelIterator, ParallelSlice, current_num_threads,
 };
 
+#[cfg(not(target_family = "wasm"))]
+pub use rayon::current_num_threads;
 #[cfg(not(target_family = "wasm"))]
 pub use rayon::iter::{
   IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
   IntoParallelRefMutIterator, ParallelBridge, ParallelIterator,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use rayon::slice::{ParallelSlice, ParallelSliceMut};
 
 fn _usages() {
   let mut demo = vec![1, 2, 3, 4, 5];

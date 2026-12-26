@@ -3,42 +3,29 @@ use std::sync::Arc;
 use napi::bindgen_prelude::ObjectFinalize;
 use napi::{
   Env,
-  bindgen_prelude::{BufferSlice, JsObjectValue, Object},
+  bindgen_prelude::{JsObjectValue, Object},
 };
 use napi_derive::napi;
 
+use super::output_external_memory::ExternalMemory;
 use crate::options::plugin::types::binding_asset_source::BindingAssetSource;
 
 #[napi(custom_finalize)]
 pub struct BindingOutputAsset {
   inner: Arc<rolldown_common::OutputAsset>,
-  /// What V8 was told this object keeps alive.
-  external_bytes: i64,
+  pub(crate) external_memory: ExternalMemory,
 }
 
 #[napi]
 impl BindingOutputAsset {
   pub fn new(inner: Arc<rolldown_common::OutputAsset>) -> Self {
-    Self { inner, external_bytes: 0 }
+    let bytes = inner.source.as_bytes().len();
+    Self { inner, external_memory: ExternalMemory::new(bytes) }
   }
 
-  /// V8 cannot see this memory, so without this it feels no pressure to collect this object.
-  #[napi(enumerable = false)]
-  pub fn track_external_memory(&mut self, env: &Env) -> napi::Result<()> {
-    if self.external_bytes == 0 {
-      let bytes = i64::try_from(self.inner.source.as_bytes().len()).unwrap_or(i64::MAX);
-      env.adjust_external_memory(bytes)?;
-      self.external_bytes = bytes;
-    }
-    Ok(())
-  }
-
-  fn untrack_external_memory(&mut self, env: &Env) -> napi::Result<()> {
-    if self.external_bytes != 0 {
-      env.adjust_external_memory(-self.external_bytes)?;
-      self.external_bytes = 0;
-    }
-    Ok(())
+  #[napi]
+  pub fn get_content_byte_length(&self) -> i64 {
+    i64::try_from(self.inner.source.as_bytes().len()).expect("allocation fits in isize")
   }
 
   #[napi]
@@ -69,7 +56,13 @@ impl BindingOutputAsset {
         source.set_named_property("inner", env.create_string(value)?)?;
       }
       rolldown_common::StrOrBytes::Bytes(value) => {
-        source.set_named_property("inner", BufferSlice::copy_from(env, value)?)?;
+        // emnapi creates a `Buffer` only on hosts that have one, which workerd without
+        // `nodejs_compat` and web pages do not.
+        #[cfg(target_os = "emscripten")]
+        let bytes = napi::bindgen_prelude::Uint8ArraySlice::copy_from(env, value)?;
+        #[cfg(not(target_os = "emscripten"))]
+        let bytes = napi::bindgen_prelude::BufferSlice::copy_from(env, value)?;
+        source.set_named_property("inner", bytes)?;
       }
     }
     Ok(source)
@@ -97,8 +90,13 @@ pub struct JsOutputAsset {
 
 impl ObjectFinalize for BindingOutputAsset {
   fn finalize(mut self, env: Env) -> napi::Result<()> {
-    self.untrack_external_memory(&env)?;
-    crate::memory_reclaim::notify();
+    self.external_memory.untrack(&env)?;
+    let Self { inner, .. } = self;
+    if let Ok(asset) = Arc::try_unwrap(inner) {
+      rolldown::spawn_deferred_drop(asset);
+    } else {
+      crate::memory_reclaim::notify();
+    }
     Ok(())
   }
 }

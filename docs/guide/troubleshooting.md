@@ -44,7 +44,7 @@
 
 #### 容器与 CPU 模拟
 
-Rolldown 的原生运行时会将物理 CPU 数量与进程可用并行度中较小的那个乘以 1.5，并向下取整。在 Linux 上，可用并行度会考虑 CPU 亲和性和 cgroup CPU 配额。这可以避免容器按宿主机不受限的物理 CPU 数量来设置运行时线程数。
+Rolldown 的原生运行时为进程可用的每个 CPU 分配一个工作线程。在 Linux 上，会考虑 CPU 亲和性和 cgroup 的 CPU 配额，因此容器不会根据宿主机的 CPU 数量决定运行时规模。
 
 在 QEMU 等 CPU 模拟环境中构建时，降低并发数有助于排查卡顿或过高的开销：
 
@@ -58,9 +58,11 @@ ROLLDOWN_WORKER_THREADS=2 RAYON_NUM_THREADS=2 npm run build
 
 #### 构建后的内存 {#memory-after-a-build}
 
-Rolldown 空闲时会将不再使用的内存归还给操作系统。这会在上一次构建结束或最后一份输出被取走 0.5 秒后发生，构建进行期间不会开始回收。下次构建会重新向操作系统申请这些内存，因此会消耗一些 CPU 时间。
+Rolldown 空闲时，会将不再使用的内存归还给操作系统。这会在最后一次构建结束或最后一个输出被回收 0.5 秒后发生。下一次构建会向操作系统重新申请这些内存，需要消耗一些 CPU 时间。
 
-`ROLLDOWN_MEMORY_RECLAIM_DELAY` 可调整这一行为。数值以毫秒为单位指定空闲时间，默认为 500。设为 `off` 可关闭回收。
+如果一次构建使用了至少 128 MiB 的内存存放模块 AST，还会在释放这些 AST 后立即将未使用的内存归还给操作系统。
+
+可以通过 `ROLLDOWN_MEMORY_RECLAIM_DELAY` 更改此行为。设置数字可指定以毫秒为单位的空闲时间，默认为 500。`off` 会同时关闭这两种清理方式。
 
 ```sh
 ROLLDOWN_MEMORY_RECLAIM_DELAY=off npm run build
@@ -76,7 +78,7 @@ ROLLDOWN_MEMORY_RECLAIM_DELAY=off npm run build
 
 Rolldown 提供了一项名为 **插件 Hook 过滤器** 的功能。这允许你精确指定插件 hook 应该处理哪些模块，从而减少 JavaScript 和 Rust 之间的通信开销。有关过滤器内部工作原理的详细信息，请参阅 [Hook Filters](/apis/plugin-api/hook-filters) 页面。
 
-[构建报告](/in-depth/build-report#files)的 `timing.md` 会列出没有执行任何工作的 hook。它们最适合作为添加过滤器的候选项。
+[构建报告](/in-depth/build-report#files)中的 `timing.md` 文件会列出大多数调用都没有返回结果的钩子。确认它们在这些调用中没有做其他工作后，就可以优先考虑为它们添加过滤器。
 
 如果你是插件使用者，并且你使用的插件没有指定 hook 过滤器，你可以使用 Rolldown 导出的 `withFilter` 工具函数为其添加过滤器。
 

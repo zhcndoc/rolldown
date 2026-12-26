@@ -52,7 +52,7 @@ Rolldown 会在构建时读取属性，因此 `import()` 选项必须直接写�
 启用该选项后，导入属性会成为模块 id 的一部分。插件会为每个模块看到以下三个值：
 
 | 值            | 说明                                                                 |
-| ------------- | -------------------------------------------------------------------- |
+| ------------ | --------------------------------------------------------------------------------------------------- |
 | `rawId`       | 不含属性的已解析 id，即要读取和监听的文件。                          |
 | `attributes`  | `Record<string, string>` 类型的导入属性。`{}` 表示没有属性。         |
 | `id`          | 由 `rawId` 和 `attributes` 组成的模块 id；没有属性时与 `rawId` 相同。 |
@@ -73,6 +73,8 @@ import original from './logo.png';
 | `'./logo.png'` `{ size: '400' }`     | `/src/logo.png`    | `{ size: '400' }`  | `/src/logo.png?attributes=%7B%22size%22%3A%22400%22%7D`     |
 | `'./logo.png'` (no attributes)       | `/src/logo.png`    | `{}`               | `/src/logo.png` (unchanged)                                 |
 
+存放[源码阶段导入](/in-depth/source-phase-imports#plugins)所得源码的模块会在属性前带有 `phase=source` 标记：`/src/a.wasm?phase=source&attributes=...`。其 `rawId` 不含此标记，钩子则会收到该模块的 `phase: 'source'`。
+
 ::: warning 避免使用 `?attributes`
 不要在自定义 id 中将查询参数命名为 `attributes`。如果它的值恰好符合此格式，Rolldown 和 `parseModuleId` 就会将其解析为导入属性。
 :::
@@ -90,10 +92,10 @@ import original from './logo.png';
 启用该选项后，`type` 属性可以指定 Rolldown 的[模块类型](/in-depth/module-types)。常见情况无需插件即可处理：
 
 | 属性             | 模块类型  | 默认导出       |
-| ---------------- | --------- | -------------- |
+| --------------- | ----------- | -------------- |
 | `type: 'json'`   | `json`    | 解析后的 JSON  |
-| `type: 'text'`   | `text`    | `string`       |
-| `type: 'bytes'`  | `binary`  | `Uint8Array`   |
+| `type: 'text'`  | `text`      | `string`       |
+| `type: 'bytes'` | `binary`    | `Uint8Array`   |
 
 ```js
 import config from './config.json' with { type: 'json' };
@@ -239,15 +241,23 @@ this.load(options: {
 可以使用 `rolldown/utils` 中的 `parseModuleId` 和 `stringifyModuleId` 处理这些 id：
 
 ```ts
-function parseModuleId(id: string): { rawId: string; attributes: Record<string, string> };
-function stringifyModuleId(rawId: string, attributes?: Record<string, string>): string;
+function parseModuleId(id: string): {
+  rawId: string;
+  attributes: Record<string, string>;
+  phase: 'evaluation' | 'source';
+};
+function stringifyModuleId(
+  rawId: string,
+  attributes?: Record<string, string>,
+  phase?: 'evaluation' | 'source',
+): string;
 ```
 
 ```js
 import { parseModuleId, stringifyModuleId } from 'rolldown/utils';
 
 parseModuleId('/src/a.json?attributes=%7B%22type%22%3A%22json%22%7D');
-// → { rawId: '/src/a.json', attributes: { type: 'json' } }
+// → { rawId: '/src/a.json', attributes: { type: 'json' }, phase: 'evaluation' }
 
 stringifyModuleId('/src/a.json', { type: 'json' });
 // → '/src/a.json?attributes=%7B%22type%22%3A%22json%22%7D'

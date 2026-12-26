@@ -15,10 +15,10 @@
 下表展示了基准测试仓库中 [`apps/10000`](https://github.com/rolldown/benchmarks/tree/main/apps/10000) 的一次构建：
 
 | `devtools`       | 写入数据 | 构建耗时 |
-| ---------------- | -------- | -------- |
+| ---------------- | ------------ | ---------- |
 | 关闭             | 无       | 1.18 s   |
-| `mode: 'report'` | 4.5 MB   | 1.59 s   |
-| `mode: 'full'`   | 185 MB   | 1.59 s   |
+| `mode: 'report'` | 4.5 MB       | 1.59 s     |
+| `mode: 'full'`   | 185 MB       | 1.59 s     |
 
 构建耗时是在 Apple M3 Max 上构建 5 次所得的中位数，其中包含 Node.js 启动耗时。两种模式收集相同的事件，因此都会拖慢构建。只在调查构建情况时启用报告。
 
@@ -62,7 +62,7 @@ Vite 8 使用 Rolldown。要查看项目使用的 Rolldown 版本，请运行 `n
 Rolldown 会将报告写入相对于 [`cwd`](/reference/InputOptions.cwd) 的 `node_modules/.rolldown/report/<output dir>/`。`<output dir>` 是相对于 `cwd` 的输出目录（`output.dir`、`output.file` 所在目录或 `dist`）。其中每个 `..` 都会替换为 `__`：
 
 | 输出目录 | 报告目录                                  |
-| -------- | ----------------------------------------- |
+| ------------- | --------------------------------------- |
 | `dist`        | `node_modules/.rolldown/report/dist/`   |
 | `../out`      | `node_modules/.rolldown/report/__/out/` |
 
@@ -108,7 +108,7 @@ export default defineConfig({
 ```text [entry.md]
 Build 843.6 ms · output 1.8 MB · 20014 modules (10002 external) / 1 chunk / 1 asset / 4 packages · browser / es · build #1
 
-9 plugin hooks did no work in any call — a hook filter would skip those calls (`timing.md`, "Hooks that did no work")
+1 JavaScript plugin hook returned nothing in at least 9 of 10 calls — check whether a hook filter can skip those calls (`timing.md`, "Hooks that returned nothing")
 ```
 
 ### 在 `timing.md` 中查找原因
@@ -121,10 +121,11 @@ Build 843.6 ms · output 1.8 MB · 20014 modules (10002 external) / 1 chunk / 1 
 | `builtin:data-url`    | resolveId | 50013 | 50013 (100%) | 812.4 ms |
 | `builtin:oxc-runtime` | resolveId | 50013 | 50013 (100%) | 763.7 ms |
 
-`my-css-plugin` 的 10012 次调用都没有执行任何工作，因此应优先处理这个 hook。需要注意两点：
+`my-css-plugin` 的 10012 次调用全都原样返回了代码，因此应该检查这个钩子。有三个细节需要注意：
 
 - 307.99 s 远大于 843.6 ms 的构建耗时。该列是所有调用的耗时总和，每次调用还包含等待 JavaScript 线程的时间。不要将这一列当作构建耗时。
-- `builtin:*` hook 在 Rust 中运行，因此它们的无操作调用开销很小。
+- 内置钩子在 Rust 中运行，因此无操作调用的开销很小。摘要行只统计 JavaScript 插件钩子，`timing.md` 中的“Hooks that returned nothing”表格会先列出 JavaScript 插件钩子，按无操作调用次数从多到少排列，然后列出 Rust 插件钩子。
+- 没有返回结果的调用仍可能执行其他工作：它可能输出文件，或者记录后续钩子要用的数据。添加过滤器前，请先阅读钩子代码。这里的钩子遇到不以 `.css` 结尾的 ID 就会立即返回，因此按此条件过滤只会跳过不执行任何工作的调用。
 
 ### 在 `delta.md` 中查看结果
 
@@ -184,9 +185,9 @@ digraph {
 先查看 `entry.md`。它会概述构建情况，并告诉你接下来要打开哪个文件。
 
 | 文件                | 内容                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------ |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `entry.md`          | 构建耗时、输出大小、模块、chunk 和 package 数量，以及与上一次构建相比的变化。         |
-| `timing.md`         | 扫描与生成耗时、各 hook 的插件耗时、未执行工作的 hook，以及插件 `transform` hook 中最慢的模块。 |
+| `timing.md` | 扫描和生成耗时、各钩子的插件耗时、未返回结果的钩子，以及插件 `transform` 钩子中耗时最长的模块。 |
 | `chunks.md`         | 最大的 chunk、每个 chunk 存在的原因，以及出现在多个 chunk 中的模块。                  |
 | `modules.md`        | 导入类型、导入次数最多的模块，以及多个入口共享的模块。                               |
 | `packages.md`       | 最大的 package、直接和传递依赖，以及存在多个版本的 package。                         |
@@ -196,7 +197,7 @@ digraph {
 | `module-graph.json` | 完整模块图：每个模块的大小、导入项和保留大小。                                       |
 | `chunk-graph.json`  | 每个输出 chunk 的文件名、大小、入口标记和导入项。                                   |
 | `history.jsonl`     | 每次构建对应一行摘要。                                                               |
-| `AGENTS.md`         | 提供给读取此文件夹的代码代理的指令。                                                 |
+| `AGENTS.md` | 供读取该文件夹的编程智能体使用的说明，包括如何为未返回结果的钩子添加钩子过滤器。 |
 | `.state.json`       | 本次构建的数据。Rolldown 会将下一次构建与此文件比较。                               |
 
 ## 如何理解数据
@@ -209,7 +210,7 @@ digraph {
 - 直接依赖是指由 `cwd` 下、`node_modules` 外的模块导入的 package。其他 package 都是传递依赖。Rolldown 根据导入图判断依赖关系，而不是读取 `package.json` 中的依赖字段。
 - 大多数列表只保留前 20 项。`module-graph.json` 包含所有模块，`chunk-graph.json` 包含所有 chunk。
 - 插件耗时包括 `resolveId`、`load`、`transform` 和 `renderChunk`。每项耗时是同时运行的调用耗时之和，因此可能远大于构建耗时。`timing.md` 中的 `Transform hotspots` 表不包含 Rolldown 核心中的 TypeScript 和 JSX 转换。
-- 无操作调用是指未执行工作的 hook 调用：`resolveId`、`load` 或 `renderChunk` 未返回结果，或者 `transform` 未返回结果或返回了相同代码。对于 JavaScript 插件，每次无操作调用仍会从 Rust 跨到 JavaScript。[Hook 过滤器](/apis/plugin-api/hook-filters)会跳过这些调用，因此报告中不会包含它们。内置插件（`builtin:*`）在 Rust 中运行，所以其无操作调用开销很小。
+- 无操作调用指没有返回结果的钩子调用：`resolveId`、`load` 或 `renderChunk` 未返回结果，或者 `transform` 未返回结果或返回相同的代码。这类调用仍然可能产生副作用。例如，Vite 的 `vite:css-post` 插件会在 `renderChunk` 中输出每个 chunk 的 CSS 文件，并且不返回任何内容。对于 JavaScript 插件，每次无操作调用仍需从 Rust 进入 JavaScript。[钩子过滤器](/apis/plugin-api/hook-filters)会跳过调用，报告中也不会包含该调用。用 Rust 编写的插件无需跨越语言边界，因此无操作调用开销很小。Rolldown 会记录每个插件是否在 JavaScript 中运行，报告根据插件的实现方式区分两者，不依赖插件名称。
 
 ### 保留大小
 
@@ -296,18 +297,19 @@ $ jq '.metrics["output.total_bytes"]' metrics.json
 $ jq -e '.metrics["output.total_bytes"] < 2000000' metrics.json
 true
 
-# Show the JavaScript plugin hooks in the top no-op hooks
-$ jq -r '.noopHooks[] | select(.plugin | startswith("builtin:") | not) | "\(.plugin) \(.hook) \(.noopCalls)/\(.calls)"' metrics.json
+# Show the JavaScript plugin hooks with the most no-op calls
+$ jq -r '.noopHooks[] | select(.isJs) | "\(.plugin) \(.hook) \(.noopCalls)/\(.calls)"' metrics.json
 my-css-plugin transform 10012/10012
 ```
 
 其他 JSON 数据包含以下字段：
 
 | 数据                                                | 字段                                                                                                                                             |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `delta.metrics` 和 `baselineDelta.metrics`，每个 id | `prev`、`curr`、`delta`、`pct`                                                                                                                  |
-| `modules` in `module-graph.json`                    | `id`, `bytes`, `retainedBytes`, `retainedModuleCount`, `idom`, `staticReachable`, `dynamicOnly`, `imports` (each is `[targetIndex, isDynamic]`) |
-| `chunks` in `chunk-graph.json`                      | `fileName`, `name`, `bytes`, `isEntry`, `facadeModuleId`, `imports`, `dynamicImports`                                                           |
+| `modules` in `module-graph.json`                    | `id`, `bytes`, `retainedBytes`, `retainedModuleCount`, `idom`, `staticReachable`, `dynamicOnly`, `imports` (each is `[targetIndex, isDynamic]`)      |
+| `chunks` in `chunk-graph.json`                      | `fileName`, `name`, `bytes`, `isEntry`, `facadeModuleId`, `imports`, `dynamicImports`                                                                |
+| `metrics.json` 中的 `noopHooks` | `plugin`、`isJs`、`hook`、`calls`、`noopCalls`、`ratio`。先列出 JavaScript 插件钩子，按 `noopCalls` 从多到少排列，然后是 Rust 插件钩子 |
 
 ## 限制
 

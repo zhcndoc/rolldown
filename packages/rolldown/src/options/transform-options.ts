@@ -1,9 +1,33 @@
-import type { JsxOptions, TransformOptions as OxcTransformOptions } from '../binding.cjs';
+import type {
+  JsxOptions,
+  TransformOptions as OxcTransformOptions,
+  PluginsOptions,
+  TypeScriptOptions,
+} from '../binding.cjs';
 
 export interface TransformOptions extends Omit<
   OxcTransformOptions,
-  'sourceType' | 'lang' | 'cwd' | 'sourcemap' | 'define' | 'inject' | 'jsx'
+  | 'sourceType'
+  | 'lang'
+  | 'cwd'
+  | 'sourcemap'
+  | 'define'
+  | 'inject'
+  | 'jsx'
+  | 'typescript'
+  | 'plugins'
 > {
+  /**
+   * Configure how TypeScript is transformed.
+   *
+   * @see {@link https://oxc.rs/docs/guide/usage/transformer/typescript}
+   */
+  typescript?: Omit<TypeScriptOptions, 'optimizeConstEnums' | 'optimizeEnums' | 'declaration'>;
+  /**
+   * Third-party plugins to use.
+   * @see {@link https://oxc.rs/docs/guide/usage/transformer/plugins}
+   */
+  plugins?: Omit<PluginsOptions, 'taggedTemplateEscape'>;
   /**
    * Replace global variables or [property accessors](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Property_accessors) with the provided values.
    *
@@ -24,9 +48,7 @@ export interface TransformOptions extends Omit<
    * }
    *
    * // After bundling
-   * if (true) {
-   *   console.log('Production mode')
-   * }
+   * console.log('Production mode')
    * ```
    *
    * **Replace the property accessor `process.env.NODE_ENV` with `'production'`**
@@ -43,9 +65,7 @@ export interface TransformOptions extends Omit<
    * }
    *
    * // After bundling
-   * if ('production' === 'production') {
-   *   console.log('Production mode')
-   * }
+   * console.log('Production mode')
    * ```
    */
   define?: Record<string, string>;

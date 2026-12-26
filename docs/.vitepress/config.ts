@@ -22,6 +22,15 @@ const sidebarForGuide: DefaultTheme.SidebarItem[] = [
     ],
   },
   {
+    text: '提示词',
+    items: [
+      {
+        text: '配置内联 chunk',
+        link: '/prompts/inline-chunks.md',
+      },
+    ],
+  },
+  {
     text: '深入了解',
     collapsed: true,
     items: [
@@ -36,7 +45,7 @@ const sidebarForGuide: DefaultTheme.SidebarItem[] = [
       { text: '指令', link: '/in-depth/directives.md' },
       { text: '自动代码分割', link: '/in-depth/automatic-code-splitting.md' },
       { text: '手动代码分割', link: '/in-depth/manual-code-splitting.md' },
-      { text: '内联公共 chunk', link: '/in-depth/inline-common-chunks.md' },
+      { text: '内联 chunk', link: '/in-depth/inline-chunks.md' },
       { text: '打包 CJS', link: '/in-depth/bundling-cjs.md' },
       {
         text: '非 ESM 输出格式',
@@ -48,6 +57,7 @@ const sidebarForGuide: DefaultTheme.SidebarItem[] = [
       { text: '原生 MagicString', link: '/in-depth/native-magic-string.md' },
       { text: '构建报告', link: '/in-depth/build-report.md' },
       { text: 'Perf Kit', link: '/in-depth/perf-kit.md' },
+      { text: '源码阶段导入', link: '/in-depth/source-phase-imports.md' },
     ],
   },
   {
@@ -303,8 +313,8 @@ const config = defineConfig({
     // https://vitepress.dev/reference/default-theme-config
     nav: [
       {
-        text: 'Guide',
-        activeMatch: '/(guide|in-depth|glossary)',
+        text: '指南',
+        activeMatch: '/(guide|prompts|in-depth|glossary)',
         link: '/guide/getting-started.md',
       },
       { text: 'Reference', activeMatch: '/reference', link: '/reference' },
@@ -333,10 +343,6 @@ const config = defineConfig({
             activeMatch: '/(contribution-guide|development-guide)',
             link: '/contribution-guide/',
           },
-          {
-            text: 'Roadmap',
-            link: 'https://github.com/rolldown/rolldown/discussions/153',
-          },
         ],
       },
       { text: '简中文档', link: 'https://www.zhcndoc.com', target: '_blank' },
@@ -345,6 +351,7 @@ const config = defineConfig({
     sidebar: {
       // --- Guide (includes In-Depth and Glossary as collapsed sections) ---
       '/guide/': sidebarForGuide,
+      '/prompts/': sidebarForGuide,
       '/in-depth/': sidebarForGuide,
       '/glossary/': sidebarForGuide,
       // --- Reference (options + typedoc dictionary) ---
@@ -387,13 +394,7 @@ const config = defineConfig({
         },
         {
           title: '资源',
-          items: [
-            {
-              text: '路线图',
-              link: 'https://github.com/rolldown/rolldown/discussions/153',
-            },
-            { text: '团队', link: '/team' },
-          ],
+          items: [{ text: '团队', link: '/team' }],
         },
         {
           title: '友情链接',

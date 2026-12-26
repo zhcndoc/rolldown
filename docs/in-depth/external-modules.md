@@ -37,7 +37,7 @@ This page will explain the end-to-end workings of externals: how a module become
 如果第一次检查未匹配，插件就有机会解析该 import：
 
 | 插件返回值                            | 影响                                                                |
-| ------------------------------------- | ------------------------------------------------------------------- |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
 | `return false`                        | External。使用原始 specifier 作为模块 ID（与步骤 1 的规范化相同）。 |
 | `return { id, external: true }`       | External。使用 `id` 作为模块 ID。                                   |
 | `return { id, external: "relative" }` | External。路径**始终**相对化（覆盖配置）。                          |
@@ -64,7 +64,7 @@ Rolldown 内置的解析器会尝试在磁盘上找到该模块。
 
   2. **渲染时输出** — 绝对的已解析模块 ID 可能会从输出 chunk 的位置重新转换为相对路径（例如 `'/project/src/utils.js'` → `'./utils.js'`）。是否发生取决于 `makeAbsoluteExternalsRelative` 的值，以及原始 import specifier 是否为相对路径。
 
-插件覆盖（`external: "relative"` / `"absolute"`）会完全绕过这套逻辑。有关每个值如何控制此行为及示例，请参见 [`makeAbsoluteExternalsRelative` 参考](/reference/InputOptions.makeAbsoluteExternalsRelative)。
+`resolveId` 钩子可以通过返回 `external: "absolute"` 或 `"relative"` 来为某个 ID 覆盖此行为。使用 `"absolute"` 时，Rolldown 保持绝对 ID 不变。使用 `"relative"` 时，Rolldown 总是采用与 [`makeAbsoluteExternalsRelative: true`](/reference/InputOptions.makeAbsoluteExternalsRelative#true) 相同的规则将它转换为相对路径：基准路径是所有入口点的共同父目录，并根据 chunk 所在的子目录进行调整，不考虑 `output.dir` 和 `output.file`。
 
 ## 特殊情况
 

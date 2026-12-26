@@ -13,6 +13,12 @@ Rolldown 现在端到端都采用了同样的形态：
 
 另请参见 `internal-docs/ast-mutation/implementation.md`，其中说明了约束合成节点的 span/`NodeId` 作为标识的契约。
 
+## 跨工作线程的 arena 所有权
+
+`EcmaAst` 会与其分配器一起在工作线程间移动。Rust 的生命周期能确保节点存活足够长的时间，但存活时间更长的 arena 也可以满足这一生命周期。因此，自定义构建器或编辑操作必须在所属 AST 的 arena 中分配每个由 arena 支持的字段。例如，转移的导入会使用接收方的分配器调用 `clone_in`。
+
+Oxc 将语义 ID 存储在 `Cell` 中，可以通过共享的分配器引用进行分配。安全地访问原始数据需要独占借用 `EcmaAst`。并行链接阶段以可变方式借用不同的 AST 表项。规划 chunk 时，通过不对外暴露 Oxc 引用的共享访问器读取语句分类和节点 ID。完成公共 chunk 内联时，多个工作线程可以读取同一个源对象，但每个线程只编辑自己的克隆。
+
 ## 先前状态
 
 在这一约定之前，同一种节点可以用四种不同方式构建，而且这些入口彼此重叠：
@@ -36,7 +42,11 @@ Rolldown 现在端到端都采用了同样的形态：
 
 `AstSnippet` 这个门面最初已经被替换过一次（oxc#23043 切换，oxc 0.138）：它被一个轻量的 rolldown newtype `AstFactory` 所替代，后者包装了 `AstBuilder`。但这个 newtype 之后也被移除了（见 [迁移](#migration)）；现在构造逻辑直接放在 AST 类型上，与 oxc 保持一致。
 
-这两点约束了所有选择，并已在 [ast-mutation](../ast-mutation/implementation.md) 中记录：合成节点必须携带保留的合成 span（`SPAN`，`0..0`）——现在跨 pass 的 side tables 以 `NodeId` 为键，因此 span 不再阻止误匹配，但 `span.is_unspanned()` 检查（例如 `crates/rolldown/src/module_finalizers/mod.rs` 中的全局 `require` 重写保护）仍然用它来区分合成节点和扫描得到的节点——而且 rolldown 在 finalize 之后不会重新运行 semantic，因此合成节点会终身保留一个 dummy `NodeId`；正是这个 dummy id 让它们不会匹配扫描期记录。
+对于没有源位置的生成节点，请保留合成的 span（`SPAN`、`0..0`）。某些保护条件仍依赖它，但跨阶段查找使用 `NodeId`（见 [ast-mutation](../ast-mutation/implementation.md)）。
+
+编辑时使用 `AstBuilder::from_program`，语义分析后也一样。它会复制 arena 中的计数器句柄，因此仍可修改程序。通过辅助函数传递构建器；如果可变借用阻止了这种做法，请对同一计数器使用 `from_counter`。新计数器可能复用已扫描节点的 ID，触发错误的重写。
+
+仅在开始构建程序时使用 `new_fresh`。先构建子节点，再构建程序，程序会在构建时取得下一个 ID。对于独立的分析探针和不再需要语义 ID 的最终片段，请使用 `DummyAstBuilder`。
 
 ## 约定
 
@@ -54,6 +64,8 @@ let member = StaticMemberExpression::boxed(SPAN, object, property, false, builde
 命名可以机械地对应：`alloc_X` → `X::boxed`，普通值构造函数 `x` → `X::new`，枚举构造函数 → `Enum::new_<variant>`（例如，`Expression::new_call_expression` 构建 `Expression::CallExpression`）。oxc 的构造函数是按位置传参的；如果前面是一段较长的内容，请用注释说明它生成的 JS，正如 oxc 自己所建议的那样。
 
 导出构造遵循 oxc 按语法区分节点的拆分方式：对于 `export const …` / `export function …`，使用 `ExportDeclaration`；对于 `export { foo }` 这样的本地子句，使用 `ExportNamedDeclaration`；对于 `export { foo } from "mod"` 这样的重新导出，使用 `ExportFromDeclaration`。不要使用带有可选 declaration 或 source 字段的旧式重载结构重新构造；匹配语法的特定类型可以让无效组合无法表示。
+
+对数据属性（包括简写属性）使用 `ObjectPropertyKind::new_object_property`。方法和访问器使用 `ObjectPropertyKind::new_method_property`，它接受函数节点并记录该函数是 getter 还是 setter。两种形式都支持计算属性名。扫描对象字面量并对其求值时，必须考虑这些属性名，同时不对方法体求值。
 
 ### Rolldown 特定模式 → 扩展 trait 上的 `new_*` 关联函数
 
@@ -80,7 +92,7 @@ Rolldown 不能为 oxc 的外部类型添加固有方法，因此这些方法放
 
 以程序化方式构建节点（oxc 按类型构造函数、通过 `new_*` 的 rolldown 模式）。这是**所有**节点构建的默认方式，包括 rolldown 生成的代码，因为直接构建没有运行时开销，而解析源字符串则会在每次构建时都付出词法分析 + 解析的开销。
 
-将代码写成 JS 源码并解析它（`EcmaCompiler::parse`）只适用于一大段固定不变的代码，且维护真实 JS 的成本明显大于一次性的解析开销。实践中，这只适用于**运行时模块**（`crates/rolldown/src/module_loader/runtime_module_task.rs`），以及输出侧几乎没有别的场景。对于会拼接进现有 AST、并且需要合成 `SPAN` + 虚拟 `NodeId` 的节点，绝不要解析；应按照上面的约束程序化构建这些节点。
+只有对于大段固定代码，且直接以 JS 形式维护的好处明显超过一次性解析成本时，才会编写 JS 源码再进行解析（`EcmaCompiler::parse`）。在实际输出中，这基本上仅限于**运行时模块**（`crates/rolldown/src/module_loader/runtime_module_task.rs`）。对于要拼接进现有 AST 且需要合成的 `SPAN` 和全新 `NodeId` 的节点，绝不要通过解析来生成，应按上述约束以编程方式构建。
 
 ### 只读检查 → `as_*` / `is_*`
 
@@ -98,8 +110,7 @@ rolldown 的构造函数沿用了 oxc 的 `new_` 前缀——它们读起来像�
 早期的设计将所有构造都通过一个单独的 rolldown 新类型（`AstFactory`）来完成，它包装了 `AstBuilder`，其理论依据是：这会在 oxc 的构造 API 之外形成一道隔离边界。实际上，这种隔离非常薄弱——通用节点构造在每个调用点都已经直接引用了 oxc 的类型（`Expression::new_call_expression`、`StaticMemberExpression::boxed`，等等），因此这个新类型实际上只是把 `new_*` 模式和句柄 _类型_ 集中到了一处。采用 oxc 自己那种“类型上的方法”风格，虽然放弃了这一点，但收益远大于代价：
 
 - **这与 oxc 保持一致。** 对于 oxc 和 rolldown 的节点来说，构造都发生在同一个地方——AST 类型上，builder 放在最后。rolldown 对外可见的唯一差异是：rolldown 的辅助方法以操作命名，并通过 `use … as _` 的 trait 导入来访问。`new_*` 模式仍然保留在一个模块中，因此“单一位置以吸收 oxc 构造 API 变更”的属性得以保留，而这一点正是实际需要它的地方。
-- **builder-last 解除对 `&mut` 构造的阻碍。** oxc 计划将 builder 方法改为接收 `&mut AstBuilder`（以便去掉 `Allocator` 中的 `Cell`——这是热点路径上的性能收益——并支持能够自动分配唯一 `NodeId` 的有状态 builder）。将 builder 作为参数传入，而不是作为 `self` 接收者，正是这种写法更易用的原因：`Expression::new_id_ref_expr(SPAN, self.gen_name(), self)` 可以通过借用检查，而旧的接收者形式 `self.ast_factory.make_id_ref_expr(SPAN, self.gen_name())` 则不行，因为参数会在尾随的 `self` 借用之前求值。旧的“newtype 作为接收者”设计正是这里的具体阻碍。
-- **有状态性是被推迟，而不是丢失。** 如果 rolldown 之后确实需要一个有状态的 builder（例如自动分配 `NodeId`），那么它可以重新引入一个包装类型，实现 `GetAstBuilder` + `GetAllocator`，并将其作为 builder 参数传递。由于每个 `new_*` 以及每个 oxc 构造函数都对 builder 是泛型的，这种替换不会带来任何调用点修改——这比它所替代的 `&self` 新类型方案要灵活得多。
+- **将构建器放在最后可以支持 `&mut` 构造。** oxc 计划将构建器方法改为接收 `&mut AstBuilder`（从 `Allocator` 中移除 `Cell`，有利于提升热点路径的性能）。将构建器作为参数传递而非用作 `self` 接收者，可以使这种写法更自然：`Expression::new_id_ref_expr(SPAN, self.gen_name(), self)` 能通过借用检查，旧的接收者形式 `self.ast_factory.make_id_ref_expr(SPAN, self.gen_name())` 则无法通过，因为参数会先于末尾的 `self` 借用求值。这里的阻碍正是旧设计将 newtype 用作接收者。
 
 因此，这一变化是朝着 oxc 的形态演进：保留旧设计中唯一真正有用的属性（将 rolldown 模式集中在一个模块中），同时舍弃那个实际上阻碍了 oxc 下一步发展的属性。
 

@@ -9,7 +9,7 @@ When using `output.banner` with minification enabled, the banner content may be 
   - Comments containing `@preserve` (e.g., `/* @preserve My banner */`)
   - Comments starting with `//!` (for single-line comments)
 
-The latter way's behavior is controlled by the [`output.legalComments`](/reference/OutputOptions.legalComments) option, which defaults to `'inline'` and preserves these special comment formats.
+后一种方式的行为由 [`output.comments`](/reference/OutputOptions.comments) 选项控制，该选项默认保留这些特殊格式的注释。
 
 :::
 

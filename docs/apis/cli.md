@@ -48,6 +48,8 @@ export default defineConfig((commandLineArgs) => {
 });
 ```
 
+你自定义的参数也会一并传入。请让参数名以 `config` 开头，例如 `--configDebug`，这样 Rolldown 就不会发出无法识别选项的警告。
+
 ### 配置加载器
 
 默认情况下，Rolldown 会先使用 Rolldown 对配置文件进行打包后再加载它（`configLoader: 'bundle'`）。这适用于任何受支持的运行时，包括 TypeScript 配置。
@@ -185,6 +187,12 @@ import { data } from '../data-loading/cli-help.data'
 ::: info `ROLLDOWN_WATCH` 环境变量
 在 watch 模式下，Rolldown 的命令行界面会将 `ROLLDOWN_WATCH` 和 `ROLLUP_WATCH` 环境变量设置为 `true`，并且可以被其他进程检查。插件应改为检查 [`this.meta.watchMode`](/reference/Interface.PluginContextMeta#watchmode)，它不依赖于命令行界面。
 :::
+
+### `--silent`
+
+不在控制台打印警告、日志或构建摘要，也不打印监听模式的状态消息。错误仍会打印，写入标准输出的打包结果也会照常打印。
+
+如果配置文件包含 [`onLog`](/reference/InputOptions.onLog) 或 [`onwarn`](/reference/InputOptions.onwarn) 处理程序，它仍会被调用。带有 [`onLog`](/reference/Interface.Plugin#onlog) 钩子的插件也是如此。如果也要阻止这些调用，请同时设置 [`logLevel`](/reference/InputOptions.logLevel) 或传入 `--logLevel silent`。
 
 ### `--environment <values>`
 

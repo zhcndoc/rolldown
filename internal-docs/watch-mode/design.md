@@ -14,6 +14,10 @@
 - **JS API 与 Rollup 保持一致** — TypeScript 层的表现（事件、选项、插件钩子、生命周期顺序）应当与 Rollup 的行为一致，除非存在技术原因不允许。任何差异都会被明确记录。
 - **close 可重入** — 监听器事件监听函数可以调用并等待 `watcher.close()`。`close` 的 Promise 仍然表示清理已完成；协调器不能通过仅仅把请求入队后就解析它来规避死锁。
 - **Rust 代码遵循 Rust 习惯** — Rust 核心应当具有原生感：由所有权驱动、使用枚举状态机、基于 trait 的可扩展性，除架构所需之外不应有不必要的 `Arc`/`Mutex`。
+- **如果 `load` 钩子返回的模块 ID 是文件，则会监听该模块** — Rollup 4 监听它自行读取的模块文件（[rollup#5150](https://github.com/rollup/rollup/pull/5150)）以及输出资源的 `originalFileName`（`src/utils/FileEmitter.ts`）。它不会监听由 `load` 钩子返回代码的模块：插件必须调用 `this.addWatchFile`。Rolldown 监听相同的文件，对于由 `load` 钩子返回代码的模块，如果 ID 是不含 `?` 的绝对路径且文件存在，也会监听其文件。原因如下：
+  - 在打包开发模式下，Rolldown 的监听器是文件变更的唯一来源。如果插件忘记调用 `addWatchFile`，该文件的 HMR 就会失效且不会报错。Vite 的 `vite:asset` 在导入图片时就存在这种情况（[#9730](https://github.com/rolldown/rolldown/issues/9730)）。
+  - Rollup 在 4.0 之前会监听每个模块 ID。后来停止这样做，是因为一些不指向文件的 ID 被传给了监听器：`/vite.svg` 曾导致 Windows 上的 chokidar 崩溃（[rollup#5013](https://github.com/rollup/rollup/issues/5013)）。文件检查会过滤掉这些 ID，`rolldown_fs_watcher` 也会跳过无法添加的路径。
+  - 开销：对于由 `load` 钩子提供代码的每个模块，最多调用一次 `metadata`，且仅在读取监听文件列表时调用；当插件忽略文件内容时，还会多一次不产生新结果的重新构建。
 - **整个栈保持一致的命名** — Rollup 定义了规范的事件/概念名称（例如 `BUNDLE_START`/`BUNDLE_END`）。Rust 侧应使用相同术语，以便在 NAPI 边界形成清晰的一一映射，避免在脑中做额外翻译。
 
 ## 未解决的问题

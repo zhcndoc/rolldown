@@ -208,6 +208,40 @@ console.log(foo);
 
 如果这种启发式规则对你不起作用，你可以使用上面那段同时处理两种解释的代码。如果导入来自某个依赖，我们建议向该依赖提 issue。与此同时，你也可以使用 [`patch-package`](https://github.com/ds300/patch-package)、[`pnpm patch`](https://pnpm.io/cli/patch) 或其他替代方案作为临时解决办法。
 
+### 从 CJS 模块进行具名导入 {#named-imports-from-cjs-modules}
+
+从 CommonJS 模块具名导入时，会在运行时读取 `module.exports` 上的同名属性。如果模块从未设置过该属性，导入值就是 `undefined`。如果 `module.exports` 是 `null` 或 `undefined`，读取导入值时可能会抛出 `TypeError`。仅通过具名导入使用该模块时会抛出异常；如果还有文件导入了它的默认导出或命名空间，则导入值为 `undefined`。Rolldown 不会报告错误或警告。
+
+```js
+// index.mjs
+import { bad, name } from './x.cjs';
+console.log({ bad, name });
+
+// x.cjs
+exports.name = 'ok';
+```
+
+打包结果打印 `{ bad: undefined, name: 'ok' }`。Node.js 处理相同的文件时会报错 `SyntaxError: Named export 'bad' not found`。
+
+Node.js 通过[扫描源码](https://nodejs.org/api/esm.html#commonjs-namespaces)确定 CommonJS 模块的具名导出，无需运行模块。如果扫描未发现该属性，具名导入就会失败。
+
+扫描会遗漏一些在运行时确实存在的属性：
+
+```js
+// x.cjs
+module.exports = { name: 'ok' };
+```
+
+Node.js 会拒绝 `import { name } from './x.cjs'`。打包结果则读取到 `'ok'`。通过计算属性名设置或使用 getter 定义的某些属性也会被遗漏。
+
+要在 Node.js 和打包结果中都能读取这样的属性，请使用默认导入。在 `.mjs` 文件中，它就是整个 `module.exports` 对象：
+
+```js
+// index.mjs
+import mod from './x.cjs';
+console.log(mod.name); // 'ok'
+```
+
 ### `.js` 文件应用严格模式
 
 对于以 `.js` 结尾的文件，Rolldown 会将其作为 ESM 解析（[#7009](https://github.com/rolldown/rolldown/issues/7009)），而不会回退到 CJS。这意味着只有非严格模式（sloppy mode）下才允许的语法会被拒绝。

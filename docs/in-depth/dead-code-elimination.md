@@ -122,16 +122,30 @@ const input = createComponent('input');
 
 ## 将整个模块标记为无副作用
 
-将模块标记为无副作用后，Rolldown 可以移除 `import './setup.js'` 这类不绑定名称的导入。当 Rolldown 跳过某个模块的求值时，只能通过该模块求值触达的依赖也会被跳过，即使这些依赖有副作用。
+将模块标记为无副作用后，Rolldown 就可以跳过执行它的顶层代码。如果导入方没有使用来自该模块的任何绑定，Rolldown 可以移除导入声明。如果导入方只使用了重新导出的绑定，且 Rolldown 能将每个绑定解析到定义它的模块，也可以跳过该模块。
 
-如果模块是入口，或必须执行才能提供模块自身定义的导出或命名空间对象，Rolldown 会保留其顶层副作用，并照常通过 tree-shaking 移除未使用的纯语句。
+Rolldown 还可以省略那些仅为运行被跳过模块所需的依赖，即使这些依赖有副作用也是如此。
 
 ### 导出与重新导出 {#exports-and-re-exports}
 
-Rolldown 可以沿着无副作用模块中的具名重新导出、`export *` 或对已导入绑定的导出，找到定义该绑定的模块。
+重新导出会转发其他模块中定义的绑定。如果使用方用到的导出全部是重新导出，且 Rolldown 能将它们解析到原始定义，就可以跳过运行转发这些导出的无副作用模块。这适用于具名重新导出、`export *`，以及模块导入后又重新导出的绑定。
+
+如果 Rolldown 需要运行模块来提供在该模块内定义的导出，或者使用方用到了模块的命名空间对象本身，就会保留该模块的顶层副作用。对于能解析到特定导出的属性访问，只需保留该导出。
+
+默认导出也遵循相同规则。对于导入的绑定 `value`，`export { value as default }` 会转发该绑定。表达式 `export default value` 则在当前模块中定义了一个默认导出。
+
+例如，将 `utils.js` 标记为无副作用，然后构建 `main.js`。
+
+::: code-group
+
+```js [math.js]
+export function multiply(a, b) {
+  return a * b;
+}
+```
 
 ```js [utils.js]
-// utils.js is marked as side-effect-free
+// this file is marked as side-effect-free
 console.log('utils initialized');
 
 import { multiply } from './math.js';
@@ -142,14 +156,17 @@ export function add(a, b) {
 }
 ```
 
-将 `utils.js` 标记为无副作用后有以下行为。
+```js [main.js]
+import { multiply } from './utils.js';
 
-- 如果没有其他代码需要 `utils.js`，不绑定名称的 `import './utils.js'` 会被移除。
-- 如果只使用了 `utils.js` 的 `multiply`，Rolldown 会直接将其解析到 `math.js`，跳过 `utils.js` 中的日志输出。
-- 如果通过 `import { add } from './utils.js'` 导入并使用 `add`，则会保留 `utils.js` 及其日志输出。
-- 如果通过 `import * as utils from './utils.js'` 导入并调用 `Object.keys(utils)`，就会使用命名空间对象，因此会保留 `utils.js` 及其日志输出。`utils.multiply` 这类可静态解析的属性访问则可以直接沿着重新导出找到定义。
+console.log(multiply(2, 3));
+```
 
-对于已导入的 `multiply`，`export { multiply as default }` 会转发该导入绑定。`export default multiply` 表达式会创建一个本地默认导出，并以 `multiply` 的值初始化。
+:::
+
+打包结果打印 `6`。Rolldown 直接从 `math.js` 获取 `multiply` 并跳过 `utils.js`。如果 `main.js` 导入 `add` 并打印 `add(2, 3)` 的结果，打包结果会先打印 `utils initialized`，再打印 `5`，因为 `utils.js` 定义了 `add`。
+
+使用 `import * as utils from './utils.js'` 时，`utils.multiply(2, 3)` 仍可直接使用重新导出的绑定。`Object.keys(utils)` 使用命名空间对象本身，因此 Rolldown 会保留 `utils.js` 中的日志。
 
 ::: details 关于 `import()` 呢？
 
@@ -180,27 +197,45 @@ console.log('main');
 
 ### 重新导出与代码分割 {#re-exports-and-code-splitting}
 
-当多个入口从同一个无副作用的 [Barrel 模块](/glossary/barrel-module) 导入时，如果某个入口只使用转发的绑定，Rolldown 可以跳过该 Barrel 模块。其他入口如果使用在该模块中定义的绑定，仍可加载它。
+Rolldown 可以针对一个入口跳过无副作用的 [Barrel 模块](/glossary/barrel-module)，同时针对另一个入口保留它。将 `barrel.js` 标记为无副作用，让 Rolldown 分析 `light.js`，然后一起构建两个入口文件。
 
-```js
-// barrel.js (marked as side-effect-free)
-import { HeavyService } from './heavy.js';
+::: code-group
 
+```js [barrel.js]
+// this file is marked as side-effect-free
 console.log('barrel initialized');
 
-export const createService = () => new HeavyService();
 export { light } from './light.js';
 
-// entry-light.js
-import { light } from './barrel.js';
-console.log(light());
-
-// entry-heavy.js
-import { createService } from './barrel.js';
-console.log(createService().run());
+export function heavy() {
+  return 'heavy';
+}
 ```
 
-将 `barrel.js` 标记为无副作用后，`entry-light.js` 会直接加载 `light.js`。`entry-heavy.js` 会加载 Barrel 模块及 `heavy.js`，并输出 `barrel initialized`。采用默认的副作用分析时，Rolldown 会检测到这条日志输出，两个入口都会加载 Barrel 模块。
+```js [light.js]
+export function light() {
+  return 'light';
+}
+```
+
+```js [entry-light.js]
+import { light } from './barrel.js';
+
+console.log(light());
+```
+
+```js [entry-heavy.js]
+import { heavy } from './barrel.js';
+
+console.log(heavy());
+```
+
+:::
+
+- 单独加载轻量入口时会使用 `light.js` 中的 `light` 并打印 `light`。Rolldown 会为此入口跳过 Barrel 模块。
+- 单独加载重量入口时会使用 `barrel.js` 中的 `heavy`，先打印 `barrel initialized`，再打印 `heavy`。由于此入口未使用 `light.js` 的导出，且该模块没有顶层副作用，Rolldown 可以将它省略。
+
+如果在 `light.js` 顶层添加日志，重量入口也会执行该日志语句。重新导出是 `barrel.js` 的静态依赖，因此当 Barrel 模块运行时，Rolldown 会为保留副作用而保留该依赖。如果对 `barrel.js` 使用默认的副作用分析，Rolldown 会检测到它的日志，因此两个入口都会运行 Barrel 模块。
 
 ### 如何将模块标记为无副作用 {#how-to-mark-a-module-as-side-effect-free}
 

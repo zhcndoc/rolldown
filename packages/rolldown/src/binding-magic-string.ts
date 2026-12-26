@@ -250,7 +250,13 @@ NativeBindingMagicString.prototype.replaceAll = function (
   return this;
 };
 
+/**
+ * @experimental
+ */
 export interface RolldownMagicString extends NativeBindingMagicString {
+  /**
+   * A property that indicates whether this is a RolldownMagicString instance.
+   */
   readonly isRolldownMagicString: true;
   /**
    * Accepts a string or RegExp pattern with a string replacement (`$&`, `$$`,
@@ -276,3 +282,8 @@ type RolldownMagicStringConstructor = Omit<typeof NativeBindingMagicString, 'pro
  * @experimental
  */
 export const RolldownMagicString = NativeBindingMagicString as RolldownMagicStringConstructor;
+
+/** `meta.magicString` of the `transform` and `renderChunk` hooks. The workerd build has none. */
+export function createMagicString(code: string): RolldownMagicString | undefined {
+  return new RolldownMagicString(code);
+}

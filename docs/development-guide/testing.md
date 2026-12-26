@@ -85,20 +85,23 @@ Rolldown 也会运行源自 esbuild 打包器测试套件的测试，以验证�
 
 #### HMR 测试
 
-如果测试用例文件夹包含任何名为 `*.hmr-*.js` 的文件，则该测试将以启用 HMR 的模式运行。
+如果测试用例目录中存在任何名为 `<name>.hmr-<step>.<ext>` 的文件，例如 `main.hmr-0.js` 或 `tsconfig.hmr-1.json`，则测试会通过开发引擎以 HMR 模式运行。
 
 ##### HMR 编辑文件
 
-- 匹配 `*.hmr-*.js` 模式的文件称为 **HMR 编辑文件**。
-- 这些文件表示对现有源文件的更改。
-- `hmr-` 后面的部分表示更改的**步骤编号**。例如，`main.hmr-1.js` 表示在**步骤 1** 中应用的更改。
+- 匹配 `*.hmr-<step>.*` 模式的文件称为 **HMR 编辑文件**。
+- 这些文件表示对源文件的更改。如果编辑文件对应的源文件尚不存在，就会添加该源文件。
+- `hmr-` 后的数字是变更的**步骤编号**，从 0 开始。例如，`main.hmr-1.js` 会在**步骤 1** 中替换 `main.js`。
 
 ##### 测试如何工作
 
 1. 所有非 HMR 文件都会被复制到一个临时目录。
-2. 基于这些文件生成初始构建。
-3. 然后开始 HMR 步骤 1：使用 `.hmr-1.js` 文件覆盖临时目录中对应的文件，并生成一个 HMR 补丁。
-4. 这个过程会在步骤 2、3 等中重复。像 `*.hmr-2.js`、`*.hmr-3.js` 等文件会按步骤依次应用。
+2. 开发引擎使用这些文件进行初始构建。
+3. 一个 Node.js 进程像单个浏览器标签页那样运行构建输出，这就是**测试客户端**（`crates/rolldown_testing/src/hmr_test_client.rs` 和 `hmr-client-driver.js`）。在所有步骤中，客户端都保持运行。
+4. 在步骤 0 中，带 `.hmr-0.` 的文件会覆盖临时目录中对应的文件。引擎将更新推送给客户端。客户端像 Vite 客户端一样遍历模块图，从 `DevEngine::render_patch` 拉取所需代码。随后应用热更新。
+5. 步骤 1、2 及后续步骤重复上述过程。
+
+快照针对每个步骤展示更新内容、客户端的每次拉取（解码后的请求和补丁代码）以及客户端的执行结果。
 
 :::details 示例
 
@@ -106,21 +109,38 @@ Rolldown 也会运行源自 esbuild 打包器测试套件的测试，以验证�
 
 - `main.js`
 - `sub.js`
-- `main.hmr-1.js`
-- `sub.hmr-1.js`
-- `sub2.hmr-2.js`
+- `main.hmr-0.js`
+- `sub.hmr-0.js`
+- `sub2.hmr-1.js`
 
 测试将按以下步骤进行：
 
 1. **初始构建**：`main.js`、`sub.js`
-2. **步骤 1**：
-   - `main.js` 被 `main.hmr-1.js` 替换
-   - `sub.js` 被 `sub.hmr-1.js` 替换
-3. **步骤 2**：
-   - `main.js` 和 `sub.js` 保持与步骤 1 相同
-   - 使用 `sub2.hmr-2.js` 的内容添加 `sub2.js`
+2. **步骤 0**：
+   - `main.js` 被 `main.hmr-0.js` 替换
+   - `sub.js` 被 `sub.hmr-0.js` 替换
+3. **步骤 1**：
+   - `main.js` 和 `sub.js` 保持步骤 0 时的状态
+   - 使用 `sub2.hmr-1.js` 的内容添加 `sub2.js`
 
 :::
+
+##### 运行测试客户端的测试夹具所需遵循的规则 {#rules-for-fixtures-that-run-the-test-client}
+
+- 将检查放在入口的 `process.on('beforeExit', ...)` 处理程序中。客户端在最后一步后结束，因此检查可以看到所有热更新完成后的状态。如果退出码不为 0，则提前返回，以便显示失败步骤自身的错误。
+- 进程必须能够自行退出。`setInterval` 等持续运行的定时器会使进程一直存活，测试在等待较长时间后会因“the client did not exit”而失败。
+- 不支持 `_test.mjs` 和 `_test.cjs`。只要其中一个文件存在，测试就会触发 panic。
+- 如果客户端决定完全重新加载，则视为测试失败，因为需要执行的测试夹具检查的是热更新。服务器要求的重新加载（拉取失败或返回 Reload 响应）会被记录下来，下一次成功构建会启动一个新客户端。
+- 同时执行的 `import()` 调用可以按任意顺序拉取代码，导致每次运行的快照不同。请依次执行这些调用。
+
+设置 `"expectExecuted": false` 后不会运行客户端。测试框架会为每个 `Changed` 更新执行一次拉取：该请求表明已执行上一次完整构建的所有模块，且不持有任何工厂函数。快照仍会显示补丁代码。
+
+`_config.json` 中 `dev` 下的选项可以更改这些步骤：
+
+- `fullBuildAfterSteps` — 在列出的每个步骤之后运行完整构建。构建成功后，客户端重新加载其输出。
+- `lostPushSteps` — 客户端收不到所列步骤的更新，模拟连接短暂中断的情形。下一次拉取会携带旧的代次编号，因此服务器会返回补齐更新的响应或 Reload。
+- `ensureLatestBuildOutputForEachStep` — 每个步骤之后，都等待构建输出更新到最新状态，让快照显示每次构建。
+- `checkStateParity`（默认为 `true`）— 每个步骤之后，将扫描状态与对相同文件重新执行完整构建得到的状态进行比较。
 
 ### 手动测试
 
@@ -172,7 +192,7 @@ Rolldown 使用 [Vitest](https://vitest.dev/) 来测试 Node.js 侧代码。
 just test-node-rolldown test-file-name
 ```
 
-例如，要运行 `fixture.test.ts` 中的测试，你可以使用 `just test-node-rolldown fixture`。
+例如，要运行 `fixtures.test.ts` 中的测试，可以使用 `just test-node-rolldown fixture`。
 
 ### 提示
 
@@ -184,7 +204,7 @@ just test-node-rolldown test-file-name
 just test-node-rolldown -t test-name
 ```
 
-`fixture.test.ts` 中的测试名称按其文件夹名称定义。`tests/fixtures/resolve/alias` 的测试名称将是 `resolve/alias`。
+`fixtures.test.ts` 中的测试按文件夹命名。`tests/fixtures/resolve/alias` 对应的测试名为 `resolve/alias`。
 
 要运行 `tests/fixtures/resolve/alias` 测试，你可以使用 `just test-node-rolldown -t resolve/alias`。
 
@@ -201,7 +221,7 @@ just test-node-rolldown -t test-name
 [`@rolldown/test-dev-server`](https://github.com/rolldown/rolldown/tree/main/packages/test-dev-server) 是 rolldown **开发引擎** 的测试支架——HMR、延迟编译和错误恢复。它的测试位于 `packages/test-dev-server/tests`，分为两个套件：
 
 | 套件         | 平台      | 驱动对象                                                                                                    |
-| ------------ | --------- | ----------------------------------------------------------------------------------------------------------- |
+| ------------ | --------- | ----------------------------------------------------------------------------------------------------------------- |
 | **browser**  | `browser` | 运行在进程内 Vite full-bundle-mode 开发服务器之上的真实 Chromium 页面。大多数开发引擎测试都在这里。 |
 | **fixtures** | `node`    | 一个自定义开发服务器构建到**磁盘**，并将构建产物作为 `node` 子进程运行。                  |
 
@@ -333,6 +353,7 @@ just test-node-rollup --grep "function"
 我们的 Rust 测试基础设施已经强大到足以覆盖 JavaScript 的大多数情况（插件、在配置中传入函数）。
 但由于 JavaScript 侧用户仍然是我们的第一类用户，如果可能的话，尽量把测试放在 JavaScript 侧。
 以下是一些关于你应该使用哪种测试技术的经验。
+
 :::tip TLDR
 如果你不想把时间浪费在决定该用哪种方式上，就在 JavaScript 侧添加测试。
 :::
